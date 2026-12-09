@@ -188,12 +188,14 @@ func t_bodies() -> bool:
 	await wait(0.05)
 	var v := e.parts[0].linear_velocity.length() / Player.PPM
 	await wait(1.0)
-	var cx := e.parts[0].global_position.x   # step away from the thrown corpse, onto clear floor
-	await _place(Vector2(cx - 200.0 if cx > 400.0 else cx + 200.0, pl.global_position.y))
-	var cx := e.parts[0].global_position.x   # step well away from the thrown corpse so only the helmet is in reach
-	await _place(Vector2(cx - 400.0 if cx > 490.0 else cx + 400.0, -10))
+	for bp in e._all_parts():   # put the corpse away (frozen, far above) so only the helmet is in reach
+		bp.freeze = true
+		bp.global_position += Vector2(0, -4000)
+	await _place(Vector2(250.0, -10))   # clear floor of the Lobby
 	var helm := Armor.knock_off(e.parts[SkeletonDef.HEAD], Vector2.ZERO)
 	helm.global_position = pl.global_position + Vector2(20, -20)
+	helm.linear_velocity = Vector2.ZERO   # (a knocked-off helmet flies off with the bullet's momentum)
+	helm.angular_velocity = 0.0
 	for g in get_tree().get_nodes_in_group("grabbable"):   # only the helmet in reach (furniture stands here)
 		if g != helm and g is Node2D and g.global_position.distance_to(pl.global_position) < 200.0:
 			g.queue_free()
