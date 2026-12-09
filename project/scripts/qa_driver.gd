@@ -540,3 +540,56 @@ func t_carrydoor() -> bool:
 	inp = {}
 	detail = "room=%s mode=%d hip_off=%.0f px joint_sep=%.1f px valid=%s" % [Game.level.room, pl.grab.mode, off, sep.x, hips.global_position.is_finite()]
 	return Game.level.room == "Living room" and pl.grab.mode == Grab.SHOULDER and off < 20.0 and sep.x < 6.0
+
+## A corpse left alone comes to rest: no force moves it once it has fallen. One in the open
+## (killed by a shot) and one lying against a table; after settling (6 s) the hips drift < 6 px
+## over 10 s and nothing is still moving fast.
+func t_corpserest() -> bool:
+	var e1: Enemy = Game.enemies[0]
+	e1.ai = false
+	var e2 := Game.main.spawn_enemy(e1.root_pos + Vector2(260, 0), "rest2")
+	e2.ai = false
+	var table := Wood.furniture("table", e2.root_pos + Vector2(40, 0))
+	Game.level.props.add_child(table)
+	await wait(0.5)
+	var tgt := e1.parts[SkeletonDef.CHEST].global_position
+	await _place(Vector2(e1.root_pos.x - 150.0, -10))
+	inp = {"fire": true, "aim": (tgt - pl.muzzle_pos).normalized()}
+	var n := 0
+	while e1.alive and n < 40:   # shoot until down
+		await wait(0.1)
+		n += 1
+	inp = {}
+	if e1.alive:
+		e1.die(null, Vector2.ZERO, Vector2.ZERO)
+	e2.die(null, Vector2(e2.facing * 200.0, 0), e2.parts[SkeletonDef.CHEST].global_position)
+	await wait(6.0)
+	var a1 := _hips_all(e1)
+	var a2 := _hips_all(e2)
+	var worst := 0.0
+	var vmax := 0.0
+	for k in 25:
+		await wait(0.4)
+		var b1 := _hips_all(e1)
+		var b2 := _hips_all(e2)
+		for i in a1.size():
+			worst = maxf(worst, maxf(b1[i].distance_to(a1[i]), b2[i].distance_to(a2[i])))
+		for e in [e1, e2]:
+			for bp in e._all_parts():
+				vmax = maxf(vmax, bp.linear_velocity.length())
+				if k == 24 and "--v" in OS.get_cmdline_user_args():
+					print("V ", bp.name, " v=", bp.linear_velocity.round(), " w=%.2f" % bp.angular_velocity)
+	detail = "max part drift over 10 s = %.1f px, max speed = %.1f px/s, sleeping=%d/%d" % [worst, vmax, _sleepers(e1) + _sleepers(e2), e1._all_parts().size() + e2._all_parts().size()]
+	return not e1.alive and not e2.alive and worst < 6.0 and vmax < 25.0
+
+func _hips_all(e: Enemy) -> Array:
+	var out := []
+	for bp in e._all_parts():
+		out.append(bp.global_position)
+	return out
+
+func _sleepers(e: Enemy) -> int:
+	var c := 0
+	for bp in e._all_parts():
+		c += 1 if bp.sleeping else 0
+	return c

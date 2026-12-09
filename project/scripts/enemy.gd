@@ -186,7 +186,8 @@ func _physics_process(delta: float) -> void:
 			if is_instance_valid(p) and not p.freeze:
 				p.angular_velocity = clampf(p.angular_velocity, -RAGDOLL_W_MAX, RAGDOLL_W_MAX)
 				p.linear_velocity = p.linear_velocity.limit_length(RAGDOLL_V_MAX)
-	_enforce_limits()
+	if alive or _limits_needed():
+		_enforce_limits()
 
 func heart_beating() -> bool:
 	return alive or dead_time < heart_stop
@@ -537,7 +538,26 @@ func remove_piece(p: BodyPart) -> void:
 
 const RAGDOLL_W_MAX := 40.0   # rad/s
 const RAGDOLL_V_MAX := 2500.0  # px/s (36 m/s: far above anything a body reaches here)
+const LIMIT_GAIN := 14.0
+const LIMITS_FREE_T := 2.5      # s after death; below this the falling body keeps its joints in range
+const LIMITS_FREE_V := 250.0    # px/s: a corpse slower than this is just lying there (see _limits_needed)
 const LIMIT_W := 12.0   # rad/s: fastest a joint limit pushes back (stiffer = unstable on the web's float32)
+
+## Joint limits on a ragdoll are a hand-made velocity/position controller. It is right while the body
+## falls, is carried or flies, but against a floor contact it never settles: it pumps energy into a lying
+## corpse (and, with the contact friction, drags it across the floor for ever, and it can't sleep).
+## So once a corpse has fallen (LIMITS_FREE_T) and is slow (LIMITS_FREE_V), and nobody holds it, only
+## gravity, contacts and the pin joints act: it comes to rest and the physics engine puts it to sleep.
+func _limits_needed() -> bool:
+	if dead_time < LIMITS_FREE_T:
+		return true
+	var g := Game.player.grab if Game.player else null
+	for p in parts:
+		if not is_instance_valid(p):
+			continue
+		if p.linear_velocity.length_squared() > LIMITS_FREE_V * LIMITS_FREE_V or (g and g.mode != Grab.NONE and g.bodies.has(p)):
+			return true
+	return false
 
 func _enforce_limits() -> void:
 	for j in joints:
@@ -556,26 +576,42 @@ func _enforce_limits() -> void:
 		var err := 0.0
 		if j.rel > hi:
 			err = j.rel - hi
-			target = minf(target, maxf(-err * 14.0, -LIMIT_W))
+			target = minf(target, maxf(-err * LIMIT_GAIN, -LIMIT_W))
 		elif j.rel < lo:
 			err = j.rel - lo
-			target = maxf(target, minf(-err * 14.0, LIMIT_W))
+			target = maxf(target, minf(-err * LIMIT_GAIN, LIMIT_W))
 		var dw := target - relw
-		if absf(dw) > 0.0001:
+		if (absf(dw) > 0.02 or err != 0.0):   # (a deadband: bodies at rest must be left alone so they can sleep)
 			# spin both bodies about the joint (not their centres of mass) so the pin is not fought
 			var anchor := a.seg_global(j.la)
-			var wb := dw if a.freeze else dw * a.mass / (a.mass + b.mass)
-			_spin(b, wb, anchor)
-			if not a.freeze:
+			if a.freeze:
+				_spin(b, dw, anchor)
+			else:
+				var wb := dw * a.mass / (a.mass + b.mass)
+				var va := a.linear_velocity
+				var vb := b.linear_velocity
+				_spin(b, wb, anchor)
 				_spin(a, wb - dw, anchor)
+				# an internal torque must not push the pair anywhere: take back the net linear momentum
+				# it created (spinning each about the joint moves both centres of mass, a ratchet that
+				# slowly dragged lying corpses across the floor)
+				var dp := (a.linear_velocity - va) * a.mass + (b.linear_velocity - vb) * b.mass
+				var dv := dp / (a.mass + b.mass)
+				a.linear_velocity -= dv
+				b.linear_velocity -= dv
 		# position-level projection for large violations: rotate the child about its joint back towards range
 		# (capped per step: a big jump would tear the child's own pins and the chain can blow up)
 		if absf(err) > 0.15:
 			var lb := _anchor_b(j)
 			var pa := b.seg_global(lb)
 			var c := clampf(err * 0.3, -0.06, 0.06)
+			var mid0 := (a.global_position * a.mass + b.global_position * b.mass) / (a.mass + b.mass)
 			b.global_rotation -= c
 			b.global_position += pa - b.seg_global(lb)
+			if not a.freeze:   # keep the pair's centre of mass where it was
+				var shift := mid0 - (a.global_position * a.mass + b.global_position * b.mass) / (a.mass + b.mass)
+				a.global_position += shift
+				b.global_position += shift
 			j.rel -= c
 			j.prev -= c
 
