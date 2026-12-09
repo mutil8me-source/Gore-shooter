@@ -1,0 +1,8 @@
+# Godot cache / imports
+project/.godot/
+*.import
+# rebuildable / heavy
+web/index.wasm
+qa/node_modules/
+qa/*.png
+*.zip
