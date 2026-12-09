@@ -190,6 +190,8 @@ func t_bodies() -> bool:
 	await wait(1.0)
 	var cx := e.parts[0].global_position.x   # step away from the thrown corpse, onto clear floor
 	await _place(Vector2(cx - 200.0 if cx > 400.0 else cx + 200.0, pl.global_position.y))
+	var cx := e.parts[0].global_position.x   # step well away from the thrown corpse so only the helmet is in reach
+	await _place(Vector2(cx - 400.0 if cx > 490.0 else cx + 400.0, -10))
 	var helm := Armor.knock_off(e.parts[SkeletonDef.HEAD], Vector2.ZERO)
 	helm.global_position = pl.global_position + Vector2(20, -20)
 	for g in get_tree().get_nodes_in_group("grabbable"):   # only the helmet in reach (furniture stands here)
