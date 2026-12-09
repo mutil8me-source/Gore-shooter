@@ -31,7 +31,6 @@ func _draw_gun() -> void:
 	draw_line(g * Vector2(0.7, 0.0), gun_to, Color(0.1, 0.1, 0.1), 2.5)                          # barrel
 	draw_line(g * Vector2(0.3, 2.0), g * Vector2(0.27, 9.0), Color(0.1, 0.1, 0.1), 3.0)               # grip
 	draw_line(g * Vector2(0.42, 2.0), g * Vector2(0.45, 8.0), Color(0.16, 0.14, 0.12), 3.0)           # mag
-	draw_rect(Rect2(g * Vector2(0.66, -4.0) - Vector2(2, 2), Vector2(4, 4)), Color(0.9, 0.9, 0.8)) # flashlight
 	if flash > 0.3 and not slung:
 		var f := gun_to + dir * 4.0
 		draw_colored_polygon(PackedVector2Array([f + n * 3.0, f + dir * 16.0 * flash, f - n * 3.0]), Color(1.0, 0.85, 0.4, 0.9))

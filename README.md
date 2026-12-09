@@ -23,11 +23,11 @@ godot --headless --export-release "Web" ../web/index.html
 - **JUMP again in the air**: tucked somersault. Let go and the flip carries on until you are upright; hold it and you keep flipping. Touch down mid-flip and you roll until upright, then stand.
 - **GRAB** (hold): picks up the nearest loose thing, grabs a ledge in front (climbs up) or a ceiling / beam / hanging lamp above (hangs on a hinge: swing with the stick or your momentum, aim and fire one-handed). Let go = drop / let go. **Drag** the GRAB finger and let go = throw it the opposite way (slingshot; longer drag = harder). JUMP while hanging = somersault off. You can flip into a grab.
 - Every finger is tracked by its own touch index. Mouse events that browsers synthesise after touches are ignored.
-- Top buttons: RESTART, FX HIGH/LOW, FULLSCREEN.
+- Top buttons: RESTART, FULLSCREEN.
 - Keyboard/mouse: A/D walk, Shift run, W/Space jump, G grab (hold), mouse aims, left click or J fires, R restarts.
 
 ## URL debug flags
-`?autotest` (bot), `?status` (stats and input events in the console), `?indoor`, `?zoom=2`, `?lowfx`, `?highfx`, `?dark`,
+`?autotest` (bot), `?status` (stats and input events in the console), `?indoor`, `?zoom=2`,
 `?hd` (full device pixel ratio; by default the game renders at min(DPR, 1.25) x 0.85, i.e. ~15% fewer pixels per axis, and the browser upscales),
 `?lab=tnt|channel|bone|shatter|sever|entrails|brain|heart|helmet|pierce|controls|one` (one stationary enemy, the player fires at a chosen spot; dice can be forced with `?channel=1`, `?shatter=1`, `?spill=1`, `?lat=0.3`; `?slowmo=0.2` slows time after the shot), `?helmet=1|0`, `?pierce=1|0`, `?knock=1|0`, `?split=1|0` (force those dice),
 `?at=x,y` (start position), `?noenemies`, `?qa=<scenario>` (scripted move tests, see Tests; add `&hold` to keep running), `?bench=N` (N extra idle enemies), `?dumplevel`.
@@ -72,17 +72,19 @@ Round 3 adds body-relative clips (`mocap/make_rel.py`; the clip gives the body S
 | `gore.gd` | Pooled bone fragments, intestine ropes, loose-piece cap |
 | `bullet.gd` | Real-ballistics ray-stepped bullet |
 | `blood.gd` | Blood, brain matter, frothy blood, heart-driven pulsing bleeders, decals |
-| `player.gd`, `player_rig.gd` | Player, walk/run/leap/land/flip/roll/climb/hang state machine, rifle (in hand or slung), lights |
+| `player.gd`, `player_rig.gd` | Player, walk/run/leap/land/flip/roll/climb/hang state machine, rifle (in hand or slung) |
 | `grab.gd` | Generic grab / carry / throw by mass |
 | `armor.gd`, `chunk.gd` | Helmet ballistics, loose rigid chunks (knocked-off helmets) |
 | `wood.gd` | Breakable wooden furniture and pieces |
 | `tex.gd` | Procedural textures (brick, rusty metal, concrete, steel beam) |
 | `qa_driver.gd` | Scripted QA scenarios (`?qa=`) |
 | `hud.gd` | Touch controls |
-| `main.gd`, `game.gd`, `level.gd`, `sky.gd`, `flicker_light.gd` | Scene, QA lab, shared helpers, level |
+| `main.gd`, `game.gd`, `level.gd`, `sky.gd` | Scene, QA lab, shared helpers, level |
 
 ## Level
 9560 x 3600 px (137 x 51 m), 4.0x the round-2 area; 353 m of walkable surface (round 2: 91 m). Yard -> brick building with mezzanine and catwalk -> alley with a container -> three-storey warehouse with steel beams -> ten-storey tower. Storeys are linked by 2 m blocks you jump and climb; every rise is at most 3.3 m (jump + ledge grab). 22 enemies (half with helmets), 50 pieces of furniture. Enemies more than 500 px outside the view stop thinking and animating, and settled off-screen corpses are frozen until seen again.
+
+**No lighting engine** (since round 3b): no flashlight, lamps, moonlight, shadows or darkness; everything is drawn unlit at the same full brightness. Lamp fixtures stay as decoration and hanging lamps can still be grabbed. The lit version is kept as git tag `lighting-r3`.
 
 ## Tests
 - `qa/check.sh`: compile check.

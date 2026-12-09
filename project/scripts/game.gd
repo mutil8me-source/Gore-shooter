@@ -49,56 +49,6 @@ static func flesh_material() -> PhysicsMaterial:
 		_flesh.bounce = 0.05
 	return _flesh
 
-static func rect_points(size: Vector2) -> PackedVector2Array:
-	var h := size * 0.5
-	return PackedVector2Array([-h, Vector2(h.x, -h.y), h, Vector2(-h.x, h.y)])
-
-## One-sided occluder: edges facing the light are culled, so the object itself
-## stays lit while still casting a shadow behind it (no self-shadowing).
-static func make_occluder(poly: PackedVector2Array) -> OccluderPolygon2D:
-	var area := 0.0
-	for i in poly.size():
-		area += poly[i].cross(poly[(i + 1) % poly.size()])
-	var op := OccluderPolygon2D.new()
-	op.polygon = poly
-	if area < 0.0:   # normalise to clockwise on screen (y down)
-		var r := poly.duplicate()
-		r.reverse()
-		op.polygon = r
-	op.cull_mode = OccluderPolygon2D.CULL_COUNTER_CLOCKWISE
-	return op
-
-static func radial_texture(size: int) -> Texture2D:
-	var key := "r%d" % size
-	if not _tex.has(key):
-		var g := Gradient.new()
-		g.set_color(0, Color(1, 1, 1, 1))
-		g.set_color(1, Color(1, 1, 1, 0))
-		g.add_point(0.25, Color(1, 1, 1, 0.75))
-		g.add_point(0.6, Color(1, 1, 1, 0.25))
-		var t := GradientTexture2D.new()
-		t.gradient = g
-		t.width = size
-		t.height = size
-		t.fill = GradientTexture2D.FILL_RADIAL
-		t.fill_from = Vector2(0.5, 0.5)
-		t.fill_to = Vector2(1.0, 0.5)
-		_tex[key] = t
-	return _tex[key]
-
-## Cone texture for the flashlight: light origin at the left-centre, pointing +x.
-static func cone_texture(size: int, half_angle_deg: float) -> Texture2D:
-	var key := "cone%d_%f" % [size, half_angle_deg]
-	if not _tex.has(key):
-		_tex[key] = _image_texture(size, size, func(x: int, y: int) -> float:
-			var d := Vector2(x - size * 0.5, y - size * 0.5)
-			var ha := deg_to_rad(half_angle_deg) * 0.6
-			var v := 0.0
-			if d.x > 0.0:
-				v = clampf(1.0 - (absf(d.angle()) - ha) / ha, 0.0, 1.0) * pow(clampf(1.0 - d.length() / (size * 0.5), 0.0, 1.0), 0.7)
-			return maxf(v, 0.6) if d.length() < 6.0 else v)
-	return _tex[key]
-
 static func droplet_texture() -> Texture2D:
 	if not _tex.has("drop"):
 		_tex["drop"] = _image_texture(16, 32, func(x: int, y: int) -> float:

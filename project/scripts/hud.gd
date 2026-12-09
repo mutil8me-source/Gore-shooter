@@ -8,7 +8,7 @@ extends CanvasLayer
 ##    drag the GRAB finger and let go = throw OPPOSITE to the drag (slingshot);
 ##  * any other touch is tap-to-aim: aims at the finger and fires while held,
 ##    the aim follows the finger as it drags (overrides the stick aim);
-##  * restart / FX / fullscreen buttons, FPS counter.
+##  * restart / fullscreen buttons, FPS counter.
 ## Mouse + keyboard fallback: mouse aims, LMB fires, A/D walk, Shift runs, W/Space jump.
 
 const STICK_R := 85.0
@@ -61,7 +61,7 @@ func _ready() -> void:
 	_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_overlay)
 	_overlay.draw.connect(_on_draw)
-	_btn.resize(3)
+	_btn.resize(2)   # 0 restart, 1 fullscreen
 	_layout()
 
 ## Recomputes control positions (only when the visible size changes).
@@ -75,16 +75,15 @@ func _layout() -> void:
 	_fire_c = Vector2(s.x - 295.0, s.y - 150.0)
 	_grab_c = Vector2(s.x - 110.0, s.y - 330.0)
 	_btn[0] = Rect2(16, 14, 150, 50)
-	_btn[1] = Rect2(176, 14, 130, 50)
-	_btn[2] = Rect2(s.x - 146, 14, 130, 50)
+	_btn[1] = Rect2(s.x - 146, 14, 130, 50)
 
 func _press_button(p: Vector2) -> bool:
 	for k in _btn.size():
 		if _btn[k].has_point(p):
-			match k:
-				0: Game.main.restart()
-				1: Game.main.set_high_fx(not Game.main.high_fx)
-				2: _toggle_fullscreen()
+			if k == 0:
+				Game.main.restart()
+			else:
+				_toggle_fullscreen()
 			return true
 	return false
 
@@ -229,7 +228,7 @@ func _on_draw() -> void:
 		var r := _btn[k]
 		c.draw_rect(r, Color(0, 0, 0, 0.45))
 		c.draw_rect(r, Color(1, 1, 1, 0.5), false, 2.0)
-		var label := "RESTART" if k == 0 else ("FULLSCREEN" if k == 2 else ("FX: HIGH" if Game.main.high_fx else "FX: LOW"))
+		var label := "RESTART" if k == 0 else "FULLSCREEN"
 		c.draw_string(font, Vector2(r.position.x, r.get_center().y + 7), label, HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 18, FONT_COL)
 	c.draw_string(font, Vector2(0, 40), _fps_str, HORIZONTAL_ALIGNMENT_CENTER, s.x, 20, Color(1, 1, 1, 0.85))
 	if _msg_t > 0.0:

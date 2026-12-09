@@ -2,7 +2,6 @@ class_name Tex
 extends RefCounted
 ## Procedural tiling surface textures, generated once at start-up (nothing is
 ## added to the download): brick, rusty corrugated metal, concrete, steel beam.
-## Light greyscale-ish albedo so the 2D lights and shadows still read on them.
 
 static var _cache := {}
 

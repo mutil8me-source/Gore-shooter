@@ -1,6 +1,6 @@
 class_name NightSky
 extends Node2D
-## Screen-space night sky on its own CanvasLayer (not darkened by CanvasModulate).
+## Screen-space night sky on its own CanvasLayer.
 ## The skyline scrolls slowly with the camera for parallax.
 
 var _stars := PackedVector3Array()

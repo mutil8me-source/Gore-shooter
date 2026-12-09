@@ -78,10 +78,6 @@ func _ready() -> void:
 		shp.set_point_cloud(p)
 		cs.shape = shp
 		add_child(cs)
-		if BodyDraw.area(p) > 150.0:
-			var occ := LightOccluder2D.new()
-			occ.occluder = Game.make_occluder(shp.points)
-			add_child(occ)
 	_pieces.append(self)
 	while _pieces.size() > MAX_PIECES:   # cap: oldest small piece goes
 		var old: Wood = _pieces.pop_front()

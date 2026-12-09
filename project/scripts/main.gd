@@ -1,10 +1,8 @@
 class_name Main
 extends Node2D
-## Scene root: assembles level, lighting ambience, blood system, player,
+## Scene root: assembles level, blood system, player,
 ## enemies and HUD. Restart reloads the scene.
 
-const AMBIENT_OUT := Color(0.3, 0.32, 0.45)
-const AMBIENT_IN := Color(0.08, 0.08, 0.1)
 ## QA lab scenes (?lab=name): one stationary enemy, the player fires `shots` at a
 ## point of a segment (local, H units); outcome dice can be forced via flags.
 const LAB := {
@@ -22,14 +20,9 @@ const LAB := {
 	"pierce": [SkeletonDef.HEAD, Vector2(0.0, -0.135), {"helmet": "1", "pierce": "1", "knock": "0", "channel": "0", "lat": "0"}, 1],
 }
 
-var ambient := CanvasModulate.new()
 var level := Level.new()
 var player := Player.new()
-var high_fx := true
-var _auto_quality := not Game.flag("highfx")
 var _status := Game.flag("status")
-var _dark := Game.flag("dark")
-var _low_fps_t := 0.0
 var _status_t := 0.0
 var _lab: Array = LAB.get(Game.arg("lab"), [])
 var _lab_t := 0.0
@@ -42,8 +35,6 @@ func _ready() -> void:
 		get_tree().quit()
 		return
 	Game.enemies.clear()
-	ambient.color = AMBIENT_OUT
-	add_child(ambient)
 	Game.level = level
 	add_child(level)
 	Game.blood = Blood.new()
@@ -80,17 +71,6 @@ func _ready() -> void:
 	add_child(Hud.new())
 	if Game.arg("qa") != "":
 		add_child(QaDriver.new())
-	if Game.flag("lowfx"):
-		set_high_fx(false)
-
-## Quality scaling for weaker phones: LOW turns off shadows on the level lights
-## (the gun flashlight keeps its shadows) and the GPU blood mist.
-func set_high_fx(on: bool) -> void:
-	high_fx = on
-	_auto_quality = _auto_quality and on
-	for l in get_tree().get_nodes_in_group("shadow_lights"):
-		(l as Light2D).shadow_enabled = on
-	Game.blood.use_gpu = on
 
 func _physics_process(delta: float) -> void:
 	if _lab.is_empty() or _lab[0] < 0:
@@ -118,21 +98,11 @@ func _physics_process(delta: float) -> void:
 			Engine.time_scale = Game.arg("slowmo").to_float()
 
 func _process(delta: float) -> void:
-	if _auto_quality and high_fx and Time.get_ticks_msec() > 6000:
-		_low_fps_t = _low_fps_t + delta if Engine.get_frames_per_second() < 28 else 0.0
-		if _low_fps_t > 4.0:
-			set_high_fx(false)
-			print("[quality] low fps -> switched to LOW FX")
 	if _status:
 		_status_t += delta
 		if _status_t > 1.0:
 			_status_t = 0.0
 			_print_status()
-	if _dark:
-		ambient.color = Color(0.02, 0.02, 0.02)
-	else:
-		ambient.color = ambient.color.lerp(AMBIENT_OUT.lerp(AMBIENT_IN, level.indoor_amount(player.global_position)), clampf(delta * 3.0, 0.0, 1.0))
-
 func _print_status() -> void:
 	for e in Game.enemies:
 		if not e.alive:

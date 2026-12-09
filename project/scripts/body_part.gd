@@ -57,7 +57,6 @@ var dmg: Damage = null           # inner layers; null until first damaged
 var shift := Vector2.ZERO       # body origin (centroid) in segment coordinates
 var _shape := PackedVector2Array()   # clipped silhouette, facing right
 var _cs := CollisionShape2D.new()
-var _occ := LightOccluder2D.new()
 
 func setup(i: int, enemy_: Enemy, palette_: Dictionary) -> void:
 	var d: Array = SkeletonDef.SEG[i]
@@ -79,8 +78,6 @@ func setup(i: int, enemy_: Enemy, palette_: Dictionary) -> void:
 	continuous_cd = RigidBody2D.CCD_MODE_CAST_RAY
 	physics_material_override = Game.flesh_material()
 	add_child(_cs)
-	_occ.occluder_light_mask = 1
-	add_child(_occ)
 	_refresh()
 
 ## Segment-frame point <-> world.
@@ -128,7 +125,6 @@ func _apply_shapes() -> void:
 	var shp := ConvexPolygonShape2D.new()
 	shp.points = pts
 	_cs.shape = shp
-	_occ.occluder = Game.make_occluder(pts)
 
 func _draw() -> void:
 	draw_set_transform(-shift * Vector2(facing, 1.0), 0.0, Vector2(facing, 1.0))

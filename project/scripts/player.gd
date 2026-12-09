@@ -1,7 +1,7 @@
 class_name Player
 extends CharacterBody2D
 ## Player: CharacterBody2D with an articulated side-profile rig (same
-## SkeletonDef proportions as the enemies), rifle + flashlight that follow the
+## SkeletonDef proportions as the enemies), rifle that follows the
 ## aim, physical bullets. Walking uses the procedural gait; running, the running
 ## jump and both landings use motion capture (MocapData, CMU database).
 ## Round 3 moves (body-shape mocap + procedural/physical whole-body motion):
@@ -74,8 +74,6 @@ var hang_point := Vector2.ZERO
 
 var rig := PlayerRig.new()
 var cam := Camera2D.new()
-var flashlight := PointLight2D.new()
-var muzzle_light := PointLight2D.new()
 var grab: Grab
 var _cs := CollisionShape2D.new()
 # per-frame input (filled by _read_input)
@@ -107,11 +105,6 @@ func _ready() -> void:
 	rig.z_index = 4
 	rig.z_as_relative = false
 	add_child(rig)
-	var occ := LightOccluder2D.new()
-	occ.occluder = Game.make_occluder(Transform2D.IDENTITY.scaled(Vector2(H, H)) * PackedVector2Array([Vector2(-0.05, -0.02), Vector2(-0.06, -0.8), Vector2(-0.03, -0.98),
-		Vector2(0.03, -0.98), Vector2(0.06, -0.8), Vector2(0.05, -0.02)]))
-	occ.occluder_light_mask = 2
-	add_child(occ)
 	cam.zoom = Vector2(1.4, 1.4)
 	cam.position_smoothing_enabled = true
 	cam.position_smoothing_speed = 6.0
@@ -122,21 +115,6 @@ func _ready() -> void:
 	cam.limit_top = int(b.position.y)
 	cam.limit_bottom = int(b.end.y - 260)
 	add_child(cam)
-	_light(flashlight, Game.cone_texture(256, 15.0), 4.0, Color(1.0, 0.96, 0.85), 1.5, true)
-	flashlight.shadow_filter = Light2D.SHADOW_FILTER_PCF5
-	_light(muzzle_light, Game.radial_texture(256), 2.2, Color(1.0, 0.75, 0.35), 0.0, true)
-	_light(PointLight2D.new(), Game.radial_texture(128), 2.2, Color(0.7, 0.75, 0.9), 0.35, false).position = SHOULDER * 0.75
-
-func _light(l: PointLight2D, tex: Texture2D, scale_: float, col: Color, energy: float, shadows: bool) -> PointLight2D:
-	l.texture = tex
-	l.texture_scale = scale_
-	l.color = col
-	l.energy = energy
-	l.shadow_enabled = shadows
-	l.shadow_item_cull_mask = 1     # ignore the player's own occluder
-	add_child(l)
-	return l
-
 func _read_input() -> void:
 	var hud := Game.hud
 	_move = hud.move
@@ -224,7 +202,6 @@ func _physics_process(delta: float) -> void:
 			_event("fire")
 		fire_cd = FIRE_INTERVAL
 		_shoot()
-	muzzle_light.energy = move_toward(muzzle_light.energy, 0.0, delta * 30.0)
 	cam.offset = cam_focus if cam_focus.is_finite() else cam.offset.lerp(aim * 90.0, clampf(delta * 3.0, 0.0, 1.0))
 
 ## Walking, running, jumping, flips and rolls (CharacterBody2D).
@@ -614,14 +591,10 @@ func _update_rig(delta: float) -> void:
 	else:
 		rig.gun_from = Vector2(stock_fr.x * facing, stock_fr.y)
 		rig.gun_to = Vector2(muzzle_fr.x * facing, muzzle_fr.y)
-	rig.flash = muzzle_light.energy
+	rig.flash = maxf(0.0, rig.flash - delta * 12.0)
 	rig.queue_redraw()
 	var gun_w := rig.transform * rig.gun_to
 	muzzle_pos = global_position + gun_w
-	flashlight.position = gun_w - aim * 4.0
-	flashlight.rotation = aim.angle()
-	flashlight.enabled = not rig.slung
-	muzzle_light.position = gun_w + aim * 6.0
 
 ## Arms wrapped round the shins in a tuck.
 func _tuck_arms(p: Pose) -> void:
@@ -654,7 +627,7 @@ func _shoot() -> void:
 		b.exclude.append(_swing.get_rid())
 	Game.fx_root.add_child(b)
 	recoil = 1.0
-	muzzle_light.energy = 2.2
+	rig.flash = 1.0
 	var kick := -aim * Bullet.MASS * Bullet.MUZZLE_V * PPM   # real (tiny) recoil momentum
 	if is_instance_valid(_swing):
 		_swing.apply_central_impulse(kick)

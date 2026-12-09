@@ -23,11 +23,6 @@ func setup(p: PackedVector2Array, c: Color, m: float, k: String) -> void:
 	shp.set_point_cloud(p)
 	cs.shape = shp
 	add_child(cs)
-	if Geometry2D.convex_hull(p).size() > 3 and m > 0.3:
-		var occ := LightOccluder2D.new()
-		occ.occluder = Game.make_occluder(shp.points)
-		add_child(occ)
-
 func _physics_process(delta: float) -> void:
 	if life > 0.0:
 		life -= delta
