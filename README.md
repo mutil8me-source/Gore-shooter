@@ -41,7 +41,7 @@ godot --headless --export-release "Web" ../web/index.html
 ## Hosting on GitHub Pages (built in CI)
 The wasm is **not committed**. The Godot web template contains mbedTLS PEM marker strings (e.g. `-----BEGIN RSA PRIVATE KEY-----`). They are not keys, but secret scanners flag them. `.github/workflows/pages.yml` builds the game with Godot 4.7.2 on every push, runs `scripts/patch_wasm.sh` (replaces those dashes with `=`, same byte length) and deploys with GitHub Pages (Settings -> Pages -> Source: **GitHub Actions**).
 
-- `main` branch -> `https://<user>.github.io/<repo>/`
-- `test` branch -> `https://<user>.github.io/<repo>/test/` (same site, built only if the branch exists; branch it from `main` so it has the workflow and `scripts/`)
+- `main` branch -> https://mutil8me-source.github.io/Gore-shooter/
+- `test` branch -> https://mutil8me-source.github.io/Gore-shooter/test/ (same site, built only if the branch exists; branch it from `main` so it has the workflow and `scripts/`)
 
 Both builds are redeployed together on a push to either branch. You can also run the workflow by hand (Actions -> Run workflow).
