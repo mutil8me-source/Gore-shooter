@@ -1,3 +1,4 @@
+class_name NightSky
 extends Node2D
 ## Screen-space night sky on its own CanvasLayer (not darkened by CanvasModulate).
 ## The skyline scrolls slowly with the camera for parallax.
@@ -16,8 +17,14 @@ func _ready() -> void:
 		_sky_x.append(Vector3(x, w, rng.randf_range(60, 220)))
 		x += w + rng.randf_range(0, 30)
 
-func _process(_d: float) -> void:
-	queue_redraw()
+var _last := Vector3.INF
+
+func _process(_d: float) -> void:   # redraw only when the camera or screen changes
+	var cam := get_viewport().get_camera_2d()
+	var k := Vector3(cam.get_screen_center_position().x if cam else 0.0, get_viewport().get_visible_rect().size.x, get_viewport().get_visible_rect().size.y)
+	if k != _last:
+		_last = k
+		queue_redraw()
 
 func _draw() -> void:
 	var s := get_viewport().get_visible_rect().size

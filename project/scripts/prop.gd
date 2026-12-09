@@ -1,24 +1,23 @@
+class_name Prop
 extends RigidBody2D
 ## Physics crate: shows bullet impulse/knockback on loose objects.
 
-var size := Vector2(36, 36)
+const SIZE := Vector2(36, 36)
 
 func _ready() -> void:
 	collision_layer = Game.LAYER_PROP
 	collision_mask = Game.LAYER_WORLD | Game.LAYER_PROP | Game.LAYER_ENEMY
 	mass = 12.0
 	var cs := CollisionShape2D.new()
-	var sh := RectangleShape2D.new()
-	sh.size = size
-	cs.shape = sh
+	cs.shape = RectangleShape2D.new()
+	cs.shape.size = SIZE
 	add_child(cs)
 	var occ := LightOccluder2D.new()
-	var h := size * 0.5
-	occ.occluder = Game.make_occluder(PackedVector2Array([Vector2(-h.x, -h.y), Vector2(h.x, -h.y), Vector2(h.x, h.y), Vector2(-h.x, h.y)]))
+	occ.occluder = Game.make_occluder(Game.rect_points(SIZE))
 	add_child(occ)
 
 func _draw() -> void:
-	var r := Rect2(-size * 0.5, size)
+	var r := Rect2(-SIZE * 0.5, SIZE)
 	draw_rect(r, Color(0.45, 0.33, 0.18))
 	draw_rect(r, Color(0.25, 0.17, 0.08), false, 3.0)
 	draw_line(r.position, r.end, Color(0.3, 0.2, 0.1), 3.0)

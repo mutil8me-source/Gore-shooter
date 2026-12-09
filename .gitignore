@@ -6,3 +6,8 @@ web/
 qa/node_modules/
 qa/*.png
 screenshot.png
+mocap/raw/
+mocap/sheets/
+mocap/*.pkl
+mocap/__pycache__/
+qa/baseline/
