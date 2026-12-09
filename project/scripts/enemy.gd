@@ -201,14 +201,14 @@ func _think(delta: float) -> void:
 		if absf(d.x) < 950.0 and absf(d.y) < 220.0 and absf(d.x) > 55.0:
 			_set_facing(signf(d.x))
 			# walk unless blocked by a wall or a ledge
-			if not _cast(space, Vector2(0, -40), Vector2(facing * 28.0, -40)) and _cast(space, Vector2(facing * 30.0, -10), Vector2(facing * 30.0, 70)):
+			if not _blocked(space, facing) and _cast(space, Vector2(facing * 30.0, -10), Vector2(facing * 30.0, 70)):
 				target_speed = WALK_SPEED
 	var speed := lerpf(amp * WALK_SPEED, target_speed, clampf(delta * 4.0, 0.0, 1.0)) * (0.3 if stagger > 0.0 else 1.0)
 	amp = speed / WALK_SPEED
 	var dx := facing * speed * delta + kb * delta
 	kb = move_toward(kb, 0.0, 300.0 * delta)
 	stagger = move_toward(stagger, 0.0, delta)
-	if kb != 0.0 and _cast(space, Vector2(0, -40), Vector2(signf(kb) * 28.0, -40)):
+	if kb != 0.0 and _blocked(space, signf(kb)):
 		kb = 0.0
 	root_pos.x += dx
 	phase += speed * delta / (S.STEP_LENGTH * 2.0 * S.H)
@@ -222,6 +222,25 @@ func _think(delta: float) -> void:
 	_breath += delta
 
 var _hit_y := 0.0
+const BLOCK_REACH := 30.0
+const BLOCK_MIN_MASS := 5.0   # kg: a prop this heavy (table, crate, shelf) stops an enemy; a stray plank doesn't
+var _block_q := PhysicsRayQueryParameters2D.new()
+## Something in the way ahead (a wall, a fixture or a piece of furniture at knee, waist or chest
+## height)? The enemy then stops walking and stands (it neither walks in place nor shoves it).
+func _blocked(space: PhysicsDirectSpaceState2D, dir: float) -> bool:
+	_block_q.collision_mask = Game.LAYER_WORLD | Game.LAYER_PROP
+	for y in [-18.0, -45.0, -75.0]:
+		_block_q.from = root_pos + Vector2(0, y)
+		_block_q.to = root_pos + Vector2(dir * BLOCK_REACH, y)
+		var hit := space.intersect_ray(_block_q)
+		if hit.is_empty():
+			continue
+		var c: Object = hit["collider"]
+		if c is RigidBody2D and (c as RigidBody2D).mass < BLOCK_MIN_MASS:
+			continue
+		return true
+	return false
+
 ## Ray from root_pos + a to root_pos + b against the level; stores the hit y.
 func _cast(space: PhysicsDirectSpaceState2D, a: Vector2, b: Vector2) -> bool:
 	_ray.from = root_pos + a

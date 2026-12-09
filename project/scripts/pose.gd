@@ -91,7 +91,8 @@ func clip(data: Array, u: float, loop: bool, w: float) -> float:
 ## Melee clip (MocapData.PUNCH / KICK, MELEE_STRIDE keys) at normalised time u
 ## blended with weight w: the trunk always, the legs if `legs`, and the striking
 ## arm (mocap right arm) onto the far arm L_ARM / L_FORE if `arm`. Returns the hip lift (px).
-func melee(data: Array, u: float, w: float, legs: bool, arm: bool) -> float:
+func melee(data: Array, u: float, w: float, legs: int, arm: bool, trunk_w := 1.0) -> float:
+	# legs: 0 trunk only, 1 both legs, 2 the kicking (right) leg only, so the other leg keeps running / flying
 	var st := MocapData.MELEE_STRIDE
 	var n := data.size() / st
 	var x := clampf(u, 0.0, 1.0) * (n - 1)
@@ -100,8 +101,9 @@ func melee(data: Array, u: float, w: float, legs: bool, arm: bool) -> float:
 	var f := x - int(x)
 	var a := i0 * st
 	var b := i1 * st
-	for k in (CLIP_SEG.size() if legs else 4):
-		rot[CLIP_SEG[k]] = lerp_angle(rot[CLIP_SEG[k]], deg_to_rad(lerpf(data[a + k], data[b + k], f)), w)
+	for k in (7 if legs == 2 else (CLIP_SEG.size() if legs == 1 else 4)):
+		var wk := w * (trunk_w if k < 4 else 1.0)
+		rot[CLIP_SEG[k]] = lerp_angle(rot[CLIP_SEG[k]], deg_to_rad(lerpf(data[a + k], data[b + k], f)), wk)
 	if arm:
 		rot[S.L_ARM] = lerp_angle(rot[S.L_ARM], deg_to_rad(lerpf(data[a + 10], data[b + 10], f)), w)
 		rot[S.L_FORE] = lerp_angle(rot[S.L_FORE], deg_to_rad(lerpf(data[a + 11], data[b + 11], f)), w)

@@ -593,3 +593,128 @@ func _sleepers(e: Enemy) -> int:
 	for bp in e._all_parts():
 		c += 1 if bp.sleeping else 0
 	return c
+
+## melee on the move: a running kick keeps the other leg running (the support thigh still swings),
+## a running punch does not slow you, and both work in the air (jump) without breaking the landing.
+func t_runmelee() -> bool:
+	Game.level.load_room("Attic")
+	await _place(Vector2(150, -10))
+	pl.qa_run = true
+	inp = {"move": 1.0, "aim": Vector2.RIGHT}
+	await wait(0.9)
+	var v0 := pl.velocity.x
+	inp = {"move": 1.0, "kick": true, "aim": Vector2.RIGHT}
+	await wait(0.1)
+	inp = {"move": 1.0, "aim": Vector2.RIGHT}
+	var lo := 9.0
+	var hi := -9.0
+	var vmin := 9999.0
+	var t := 0.0
+	var kicked := pl.melee == 2
+	while pl.melee == 2 and t < 1.0:
+		await wait(0.02)
+		t += 0.02
+		var r: float = pl.rig.pose.rot[SkeletonDef.L_THIGH]
+		lo = minf(lo, r)
+		hi = maxf(hi, r)
+		vmin = minf(vmin, pl.velocity.x)
+	var run_kick := kicked and hi - lo > 0.25 and vmin > 0.7 * v0
+	await wait(0.4)
+	if pl.global_position.x > 800.0:
+		await _place(Vector2(150, -10))
+		inp = {"move": 1.0, "aim": Vector2.RIGHT}
+		await wait(0.7)
+	inp = {"move": 1.0, "punch": true, "aim": Vector2.RIGHT}
+	await wait(0.1)
+	inp = {"move": 1.0, "aim": Vector2.RIGHT}
+	var vmin2 := 9999.0
+	var punched := pl.melee == 1
+	t = 0.0
+	while pl.melee == 1 and t < 1.0:
+		await wait(0.02)
+		t += 0.02
+		vmin2 = minf(vmin2, pl.velocity.x)
+	var run_punch := punched and vmin2 > 0.8 * v0
+	await wait(0.4)
+	# in the air
+	await _place(Vector2(150, -10))
+	inp = {"move": 1.0, "jump": true, "aim": Vector2.RIGHT}
+	await wait(0.1)
+	inp = {"move": 1.0, "kick": true, "aim": Vector2.RIGHT}
+	await wait(0.1)
+	var air_kick := pl.melee == 2 and not pl.is_on_floor()
+	inp = {"move": 1.0, "aim": Vector2.RIGHT}
+	await wait(1.6)   # land, kick over
+	await _place(Vector2(150, -10))
+	inp = {"move": 1.0, "jump": true, "aim": Vector2.RIGHT}
+	await wait(0.1)
+	inp = {"move": 1.0, "punch": true, "aim": Vector2.RIGHT}
+	await wait(0.1)
+	var air_punch := pl.melee == 1 and not pl.is_on_floor()
+	inp = {}
+	pl.qa_run = false
+	await wait(1.5)
+	var ok_land := pl.state == Player.GROUND and pl.is_on_floor() and pl.global_position.is_finite()
+	detail = "run kick=%s (support thigh swing %.2f rad, speed kept %.0f%%) run punch=%s (%.0f%%) air kick=%s air punch=%s landed=%s" % [run_kick, hi - lo, 100.0 * vmin / v0, run_punch, 100.0 * vmin2 / v0, air_kick, air_punch, ok_land]
+	return run_kick and run_punch and air_kick and air_punch and ok_land
+
+## kick while hanging from a fixture: legs kick (one hand stays on the bar, the rifle hand is free),
+## the kick breaks a crate that is in reach and the swing reacts
+func t_hangkick() -> bool:
+	await _go("Garage", "hang")
+	inp = {"jump": true, "grab": true, "aim": Vector2.RIGHT}
+	await wait(0.2)
+	inp = {"grab": true, "aim": Vector2.RIGHT}
+	await wait(0.8)
+	if pl.state != Player.HANG:
+		detail = "never hung"
+		return false
+	inp = {"grab": true, "kick": true, "aim": Vector2.RIGHT}
+	await wait(0.1)
+	inp = {"grab": true, "aim": Vector2.RIGHT}
+	var kicking := pl.melee == 2
+	var tip := Vector2.ZERO
+	var t := 0.0
+	var vx0 := pl._swing.linear_velocity.x
+	while pl.melee == 2 and t < 1.0:   # measure where the foot is at the strike
+		await wait(0.02)
+		t += 0.02
+	await wait(0.8)
+	# second kick against a crate floating at the foot's reach
+	tip = pl.global_position + Vector2(pl.facing * 64.0, -60.0)   # where the foot is at the strike (seen in the events)
+	var crate := Wood.furniture("crate", tip)
+	crate.gravity_scale = 0.0
+	Game.level.props.add_child(crate)
+	var pieces0 := get_tree().get_nodes_in_group("grabbable").size()
+	var vx1 := pl._swing.linear_velocity.x
+	inp = {"grab": true, "kick": true, "aim": Vector2.RIGHT}
+	await wait(0.1)
+	inp = {"grab": true, "aim": Vector2.RIGHT}
+	await wait(0.9)
+	var still := pl.state == Player.HANG
+	var pieces1 := get_tree().get_nodes_in_group("grabbable").size()
+	var dv := absf(pl._swing.linear_velocity.x - vx1)
+	inp = {}
+	detail = "kicking=%s still hanging=%s crate pieces %d -> %d swing dv=%.0f px/s (foot at %s)" % [kicking, still, pieces0, pieces1, dv, tip.round()]
+	return kicking and still and pieces1 > pieces0
+
+## an enemy walking at the player stops at a table in the way: it stands (no walking in place),
+## it does not push the table, and it carries on once the table is gone
+func t_enemyblock() -> bool:
+	var e := Game.main.spawn_enemy(Vector2(700.0, 0), "blk")
+	await _place(Vector2(370.0, -10))
+	var table := Wood.furniture("table", Vector2(e.root_pos.x - 90.0, 0))
+	Game.level.props.add_child(table)
+	await wait(0.2)
+	var tx0 := table.global_position.x
+	var x0 := e.root_pos.x
+	await wait(3.0)
+	var x1 := e.root_pos.x
+	var amp1 := e.amp
+	var pushed := absf(table.global_position.x - tx0)
+	var stopped := absf(x1 - x0) < 20.0 and amp1 < 0.1 and e.root_pos.x > table.global_position.x
+	table.queue_free()
+	await wait(1.5)
+	var resumed := e.root_pos.x < x1 - 25.0
+	detail = "moved %.0f px in 3 s at the table (amp %.2f), table pushed %.1f px, after removing it moved %.0f px" % [x1 - x0, amp1, pushed, x1 - e.root_pos.x]
+	return stopped and pushed < 3.0 and resumed

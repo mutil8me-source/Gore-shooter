@@ -236,7 +236,7 @@ func _move_step(delta: float, pressed: bool, released: bool) -> void:
 		velocity.x = spin_dir * spin_w * ROLL_R
 	else:
 		var target := 0.0 if state == LAND_STOP else clampf(_move, -1.0, 1.0) * (RUN_SPEED if running else MAX_SPEED) * load_k
-		if melee == 2 and is_on_floor():   # standing on one leg
+		if melee == 2 and is_on_floor() and run_w < 0.2:   # standing on one leg (a running kick keeps its stride)
 			target *= 0.25
 		velocity.x = move_toward(velocity.x, target, (STOP_DECEL if state == LAND_STOP else ACCEL) * delta)
 	var grounded := is_on_floor()
@@ -640,14 +640,14 @@ func _melee_step(delta: float) -> void:
 		if not _melee_hit and melee_t >= strike:
 			_melee_hit = true
 			_strike()
-		if melee_t >= dur or state >= FLIP:
+		if melee_t >= dur or (state >= FLIP and state != HANG) or (melee == 1 and state == HANG):
 			melee = 0
 		return
-	if not press or state >= FLIP:
+	if not press or (state >= FLIP and state != HANG):
 		return
 	if _kick:
 		melee = 2
-	elif grab.mode == Grab.NONE:
+	elif grab.mode == Grab.NONE and state != HANG:   # hanging: one hand on the bar, one on the rifle
 		melee = 1
 	else:
 		return
@@ -664,13 +664,21 @@ func _melee_pose(p: Pose) -> void:
 	var u := melee_t / (PUNCH_T if melee == 1 else KICK_T)
 	var w := _melee_w()
 	if melee == 1:   # the far arm throws the cross; the trigger hand keeps the rifle
-		p.melee(MocapData.PUNCH, u, w, false, true)
+		p.melee(MocapData.PUNCH, u, w, 0, true, 0.6 if state != GROUND or run_w > 0.2 else 1.0)   # (less trunk twist while running / flying: the stride's lean stays)
 		p.ik_l = w < 0.05
 		p.hand_r = Vector2(0.06 * H, 0.1 * H) if w > 0.3 else p.hand_r
-	else:   # legs + trunk from the clip; the support foot stays planted (grounding)
-		p.melee(MocapData.KICK, u, w * (0.6 if state != GROUND else 1.0), true, false)
-		if p.lift_w > 0.0:
-			p.lift_w *= 1.0 - w
+	else:
+		# standing: both legs from the clip, the support foot stays planted (grounding).
+		# running / walking / jumping / hanging: only the kicking leg (and a little trunk) comes from the clip,
+		# the other leg keeps running, flying or hanging, so it reads as a running or flying kick and
+		# blends back into the stride / landing without a pop
+		var moving := state == GROUND and (run_w > 0.2 or absf(velocity.x) > 0.3 * MAX_SPEED)
+		if state == GROUND and not moving:
+			p.melee(MocapData.KICK, u, w, 1, false)
+			if p.lift_w > 0.0:
+				p.lift_w *= 1.0 - w
+		else:
+			p.melee(MocapData.KICK, u, w * (0.8 if state == HANG else 1.0), 2, false, 0.35 if state == HANG else 0.6)
 
 ## The fist / foot meets whatever is there: living enemies take a blunt hit
 ## (damage + flinch, knock-down if strong), corpses / props get the impulse, a
@@ -712,6 +720,8 @@ func _strike() -> void:
 			var rb := o as RigidBody2D
 			rb.apply_impulse(dir * mom * PPM * 0.5, at - rb.global_position)
 			n += 1
+	if n > 0 and state == HANG and is_instance_valid(_swing):   # the kick pushes you back: the swing reacts
+		_swing.apply_impulse(-dir * mom * PPM, at - _swing.global_position)
 	_event("%s hit=%d at=%s" % [["", "punch", "kick"][melee], n, at.round()])
 
 ## Arms wrapped round the shins in a tuck.
