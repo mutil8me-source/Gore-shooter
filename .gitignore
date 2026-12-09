@@ -1,7 +1,8 @@
 # Godot cache / imports
 project/.godot/
-# rebuildable / heavy
-web/index.wasm
+# web export is built in CI (wasm contains PEM marker strings)
+web/
+*.zip
 qa/node_modules/
 qa/*.png
-*.zip
+screenshot.png

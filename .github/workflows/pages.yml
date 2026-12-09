@@ -1,0 +1,105 @@
+name: Build and deploy to GitHub Pages
+
+# main  -> https://<user>.github.io/<repo>/
+# test  -> https://<user>.github.io/<repo>/test/   (built only if a `test` branch exists)
+on:
+  push:
+    branches: [main, test]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+env:
+  GODOT_VERSION: 4.7.2-stable
+  GODOT_TPL_DIR: 4.7.2.stable
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: main-src
+
+      - name: Checkout test branch (if it exists)
+        id: testbranch
+        run: |
+          if git -C main-src ls-remote --exit-code --heads origin test >/dev/null 2>&1; then
+            git clone --depth 1 --branch test "https://github.com/${GITHUB_REPOSITORY}.git" test-src
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cache Godot
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/godot-cache
+          key: godot-${{ env.GODOT_VERSION }}
+
+      - name: Download Godot + export templates
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/godot-cache && cd ~/godot-cache
+          base="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}"
+          curl -fsSL -O "$base/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          curl -fsSL -O "$base/Godot_v${GODOT_VERSION}_export_templates.tpz"
+
+      - name: Install Godot + templates
+        run: |
+          cd ~/godot-cache
+          unzip -q -o "Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          sudo install -m 755 "Godot_v${GODOT_VERSION}_linux.x86_64" /usr/local/bin/godot
+          mkdir -p ~/.local/share/godot/export_templates
+          rm -rf /tmp/tpl && mkdir /tmp/tpl && unzip -q -o "Godot_v${GODOT_VERSION}_export_templates.tpz" -d /tmp/tpl
+          rm -rf ~/.local/share/godot/export_templates/${GODOT_TPL_DIR}
+          mv /tmp/tpl/templates ~/.local/share/godot/export_templates/${GODOT_TPL_DIR}
+          godot --version
+
+      - name: Build main
+        run: |
+          mkdir -p web
+          godot --headless --path main-src/project --import || true
+          godot --headless --path main-src/project --export-release "Web" "$GITHUB_WORKSPACE/web/index.html"
+          bash main-src/scripts/patch_wasm.sh web
+
+      - name: Build test branch
+        if: steps.testbranch.outputs.exists == 'true'
+        run: |
+          mkdir -p web/test
+          godot --headless --path test-src/project --import || true
+          godot --headless --path test-src/project --export-release "Web" "$GITHUB_WORKSPACE/web/test/index.html"
+          bash main-src/scripts/patch_wasm.sh web/test
+
+      - name: Finish site
+        run: |
+          touch web/.nojekyll
+          ls -la web web/test 2>/dev/null || true
+
+      - uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

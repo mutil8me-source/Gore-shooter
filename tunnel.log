@@ -1,0 +1,64 @@
+2026-12-09T15:37:48Z INF Thank you for trying Cloudflare Tunnel. Doing so, without a Cloudflare account, is a quick way to experiment and try it out. However, be aware that these account-less Tunnels have no uptime guarantee, are subject to the Cloudflare Online Services Terms of Use (https://www.cloudflare.com/website-terms/), and Cloudflare reserves the right to investigate your use of Tunnels for violations of such terms. If you intend to use Tunnels in production you should use a pre-created named tunnel by following: https://developers.cloudflare.com/cloudflare-one/connections/connect-apps
+2026-12-09T15:37:48Z INF Requesting new quick Tunnel on trycloudflare.com...
+2026-12-09T15:37:52Z INF +--------------------------------------------------------------------------------------------+
+2026-12-09T15:37:52Z INF |  Your quick Tunnel has been created! Visit it at (it may take some time to be reachable):  |
+2026-12-09T15:37:52Z INF |  https://promises-weight-earn-wiki.trycloudflare.com                                       |
+2026-12-09T15:37:52Z INF +--------------------------------------------------------------------------------------------+
+2026-12-09T15:37:52Z INF Cannot determine default configuration path. No file [config.yml config.yaml] in [~/.cloudflared ~/.cloudflare-warp ~/cloudflare-warp /etc/cloudflared /usr/local/etc/cloudflared]
+2026-12-09T15:37:52Z INF Version 2026.12.0 (Checksum 55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef)
+2026-12-09T15:37:52Z INF GOOS: linux, GOVersion: go1.27.4, GoArch: amd64
+2026-12-09T15:37:52Z INF Settings: map[ha-connections:1 no-autoupdate:true url:http://127.0.0.1:8765]
+2026-12-09T15:37:52Z INF Environmental variables map[SAND_EGRESS_TUNNEL_DIRECT_VPN_ROUTES:1 SAND_EGRESS_TUNNEL_ENABLED:1 SAND_EGRESS_TUNNEL_PROXY_ADDR:127.0.0.1:8791 SAND_EGRESS_TUNNEL_WS_ADDR:0.0.0.0:8790 SAND_EGRESS_TUNNEL_WS_PORT:8790]
+2026-12-09T15:37:52Z ERR Failed to fetch features, default to disable error="lookup cfd-features.argotunnel.com on 198.18.0.53:53: no such host"
+2026-12-09T15:37:52Z INF Generated Connector ID: 56710d5c-b0b1-41a5-ad8b-bda3f5751b4f
+2026-12-09T15:37:52Z INF Initial protocol quic
+2026-12-09T15:37:52Z INF ICMP proxy will use 172.30.0.2 as source for IPv4
+2026-12-09T15:37:52Z INF ICMP proxy will use fe80::802b:38ff:fe3d:bcd0 in zone enp0s3 as source for IPv6
+2026-12-09T15:37:52Z WRN The user running cloudflared process has a GID (group ID) that is not within ping_group_range. You might need to add that user to a group within that range, or instead update the range to encompass a group the user is already in by modifying /proc/sys/net/ipv4/ping_group_range. Otherwise cloudflared will not be able to ping this network error="Group ID 1000 is not between ping group 1 to 0"
+2026-12-09T15:37:52Z WRN ICMP proxy feature is disabled error="cannot create ICMPv4 proxy: Group ID 1000 is not between ping group 1 to 0 nor ICMPv6 proxy: socket: permission denied"
+2026/12/09 09:37:52 failed to sufficiently increase receive buffer size (was: 208 kiB, wanted: 7168 kiB, got: 416 kiB). See https://github.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes for details.
+2026-12-09T15:37:52Z INF ICMP proxy will use 172.30.0.2 as source for IPv4
+2026-12-09T15:37:52Z INF ICMP proxy will use fe80::802b:38ff:fe3d:bcd0 in zone enp0s3 as source for IPv6
+2026-12-09T15:37:52Z INF Starting metrics server on 127.0.0.1:20241/metrics
+2026-12-09T15:37:52Z INF Tunnel connection curve preferences: [X25519MLKEM768 CurveID(65074) CurveP256] connIndex=0 event=0 ip=198.18.0.1
+2026-12-09T15:37:57Z ERR Failed to dial a quic connection error="failed to dial to edge with quic: timeout: no recent network activity" connIndex=0 event=0 ip=198.18.0.1
+2026-12-09T15:37:57Z INF Retrying connection in up to 2s connIndex=0 event=0 ip=198.18.0.1
+2026-12-09T15:37:57Z INF Tunnel connection curve preferences: [X25519MLKEM768 CurveID(65074) CurveP256] connIndex=0 event=0 ip=198.18.0.1
+2026-12-09T15:38:02Z INF +----------------------------------------------------------------------------------------------------+
+2026-12-09T15:38:02Z INF |                                      CONNECTIVITY PRE-CHECKS                                       |
+2026-12-09T15:38:02Z INF +----------------------------------------------------------------------------------------------------+
+2026-12-09T15:38:02Z INF |  COMPONENT         TARGET                     STATUS  DETAILS                                      |
+2026-12-09T15:38:02Z INF |  DNS Resolution    region1.v2.argotunnel.com  PASS    DNS Resolved successfully                    |
+2026-12-09T15:38:02Z INF |  DNS Resolution    region2.v2.argotunnel.com  PASS    DNS Resolved successfully                    |
+2026-12-09T15:38:02Z INF |  UDP Connectivity  region1.v2.argotunnel.com  FAIL    QUIC connection failed                       |
+2026-12-09T15:38:02Z INF |  UDP Connectivity  region2.v2.argotunnel.com  FAIL    QUIC connection failed                       |
+2026-12-09T15:38:02Z INF |  TCP Connectivity  region1.v2.argotunnel.com  FAIL    HTTP/2 connection is blocked or unreachable  |
+2026-12-09T15:38:02Z INF |  TCP Connectivity  region2.v2.argotunnel.com  FAIL    HTTP/2 connection is blocked or unreachable  |
+2026-12-09T15:38:02Z INF |  Cloudflare API    api.cloudflare.com:443     PASS    API is reachable                             |
+2026-12-09T15:38:02Z INF |  ERROR: Allow outbound QUIC traffic on port 7844 or use HTTP2.                                     |
+2026-12-09T15:38:02Z INF |  ERROR: Allow outbound QUIC traffic on port 7844 or use HTTP2.                                     |
+2026-12-09T15:38:02Z INF |  ERROR: Allow outbound TCP on port 7844.                                                           |
+2026-12-09T15:38:02Z INF |  ERROR: Allow outbound TCP on port 7844.                                                           |
+2026-12-09T15:38:02Z INF |                                                                                                    |
+2026-12-09T15:38:02Z INF |  SUMMARY: Environment has critical failures. cloudflared may not be able to establish a tunnel.    |
+2026-12-09T15:38:02Z INF +----------------------------------------------------------------------------------------------------+
+2026-12-09T15:38:02Z INF precheck component="DNS Resolution" details="DNS Resolved successfully" run_id=69c0ed87-9382-423e-a83c-b23ca231d39c status=pass target=region1.v2.argotunnel.com
+2026-12-09T15:38:02Z INF precheck component="DNS Resolution" details="DNS Resolved successfully" run_id=69c0ed87-9382-423e-a83c-b23ca231d39c status=pass target=region2.v2.argotunnel.com
+2026-12-09T15:38:02Z INF precheck component="UDP Connectivity" details="QUIC connection failed" run_id=69c0ed87-9382-423e-a83c-b23ca231d39c status=fail target=region1.v2.argotunnel.com
+2026-12-09T15:38:02Z INF precheck component="UDP Connectivity" details="QUIC connection failed" run_id=69c0ed87-9382-423e-a83c-b23ca231d39c status=fail target=region2.v2.argotunnel.com
+2026-12-09T15:38:02Z INF precheck component="TCP Connectivity" details="HTTP/2 connection is blocked or unreachable" run_id=69c0ed87-9382-423e-a83c-b23ca231d39c status=fail target=region1.v2.argotunnel.com
+2026-12-09T15:38:02Z INF precheck component="TCP Connectivity" details="HTTP/2 connection is blocked or unreachable" run_id=69c0ed87-9382-423e-a83c-b23ca231d39c status=fail target=region2.v2.argotunnel.com
+2026-12-09T15:38:02Z INF precheck component="Cloudflare API" details="API is reachable" run_id=69c0ed87-9382-423e-a83c-b23ca231d39c status=pass target=api.cloudflare.com:443
+2026-12-09T15:38:02Z INF precheck complete hard_fail=true run_id=69c0ed87-9382-423e-a83c-b23ca231d39c
+2026-12-09T15:38:02Z ERR Failed to dial a quic connection error="failed to dial to edge with quic: timeout: no recent network activity" connIndex=0 event=0 ip=198.18.0.1
+2026-12-09T15:38:02Z INF Retrying connection in up to 4s connIndex=0 event=0 ip=198.18.0.1
+2026-12-09T15:38:02Z INF Tunnel connection curve preferences: [X25519MLKEM768 CurveID(65074) CurveP256] connIndex=0 event=0 ip=198.18.0.1
+2026-12-09T15:38:07Z ERR Failed to dial a quic connection error="failed to dial to edge with quic: timeout: no recent network activity" connIndex=0 event=0 ip=198.18.0.1
+2026-12-09T15:38:07Z INF Retrying connection in up to 8s connIndex=0 event=0 ip=198.18.0.1
+2026-12-09T15:38:08Z INF Tunnel connection curve preferences: [X25519MLKEM768 CurveID(65074) CurveP256] connIndex=0 event=0 ip=198.18.0.1
+2026-12-09T15:38:13Z ERR Failed to dial a quic connection error="failed to dial to edge with quic: timeout: no recent network activity" connIndex=0 event=0 ip=198.18.0.1
+2026-12-09T15:38:13Z INF Retrying connection in up to 16s connIndex=0 event=0 ip=198.18.0.1
+2026-12-09T15:38:21Z INF Tunnel connection curve preferences: [X25519MLKEM768 CurveID(65074) CurveP256] connIndex=0 event=0 ip=198.18.0.1
+2026-12-09T15:38:22Z INF Initiating graceful shutdown due to signal terminated ...
+2026-12-09T15:38:22Z INF Tunnel server stopped
+2026-12-09T15:38:22Z INF Metrics server stopped

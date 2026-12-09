@@ -4,7 +4,7 @@ A 2D side-profile metroidvania-style shooter prototype, built for an Android pho
 
 ## Layout
 - `project/`: Godot 4.7.2 project (Compatibility renderer). Open `project/project.godot`.
-- `web/`: web export (`index.html/.js/.wasm/.pck`), single-threaded (no COOP/COEP headers needed). Serve it from any static host.
+- `web/`: local web export (`index.html/.js/.wasm/.pck`), single-threaded (no COOP/COEP headers needed). Not committed: GitHub Actions builds it.
 - `qa/webtest.mjs`: headless Chromium smoke test (Pixel 7 landscape emulation, multi-touch via CDP).
 - `screenshot.png`: latest headless-Chromium capture.
 
@@ -37,3 +37,11 @@ godot --headless --export-release "Web" ../web/index.html
 | `level.gd`, `sky.gd`, `flicker_light.gd`, `prop.gd` | Outdoor yard and indoor building, lights, one-sided occluders, physics crates |
 | `hud.gd` | Multi-touch HUD and FPS counter |
 | `game.gd` | Shared references, light textures, occluder helper |
+
+## Hosting on GitHub Pages (built in CI)
+The wasm is **not committed**. The Godot web template contains mbedTLS PEM marker strings (e.g. `-----BEGIN RSA PRIVATE KEY-----`). They are not keys, but secret scanners flag them. `.github/workflows/pages.yml` builds the game with Godot 4.7.2 on every push, runs `scripts/patch_wasm.sh` (replaces those dashes with `=`, same byte length) and deploys with GitHub Pages (Settings -> Pages -> Source: **GitHub Actions**).
+
+- `main` branch -> `https://<user>.github.io/<repo>/`
+- `test` branch -> `https://<user>.github.io/<repo>/test/` (same site, built only if the branch exists; branch it from `main` so it has the workflow and `scripts/`)
+
+Both builds are redeployed together on a push to either branch. You can also run the workflow by hand (Actions -> Run workflow).
