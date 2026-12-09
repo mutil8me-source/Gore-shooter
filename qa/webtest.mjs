@@ -5,7 +5,7 @@
 import { chromium, devices } from 'playwright';
 const q = process.argv[2] ?? '?status';
 const shot = process.argv[3] ?? '/workspace/gore-shooter/screenshot.png';
-const base = 'http://127.0.0.1:' + (process.env.PORT || 8917) + '/index.html';
+const base = process.env.BASE || ('http://127.0.0.1:' + (process.env.PORT || 8917) + '/index.html');
 const d = devices['Pixel 7 landscape'];
 const browser = await chromium.launch({ headless: true, args: ['--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--use-gl=angle', '--use-angle=swiftshader'] });
 const ctx = await browser.newContext({ ...d });
