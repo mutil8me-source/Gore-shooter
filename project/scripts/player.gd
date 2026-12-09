@@ -26,6 +26,7 @@ const JUMP_V := 5.0 * PPM             # ~1.3 m jump
 const FIRE_INTERVAL := 0.1            # 600 rpm
 const GUN_LEN := 0.5 * H
 const SHOULDER := Vector2(0, -0.8 * H)
+const ZOOM := 1.89                     # camera zoom (x1.35 closer than round 3)
 const FADE := 0.12                    # s cross-fade between animation states
 const HIP_Y := -0.55 * H              # hips (~ centre of mass) above the feet
 const FLIP_W := 11.0                  # rad/s tucked somersault (~0.57 s per turn)
@@ -37,6 +38,17 @@ const HANG_PUMP := 260.0 * PPM        # N (px units): swing effort from the stic
 const DRAG_THROW := 30.0              # screen px of grab-drag that makes a release a throw
 const DRAG_FULL := 140.0              # screen px for a full-strength throw
 enum { GROUND, LEAP, LAND_RUN, LAND_STOP, FLIP, ROLL, CLIMB, HANG }
+## Melee (CMU mocap subject 86, take 01, retargeted to the side view by mocap/make_melee.py):
+## PUNCH = a right cross thrown with the free far arm (frames 2140-2178 + 2208-2240, the
+## held guard cut out); KICK = a right front kick (frames 3592-3700). Played faster than
+## the slow demonstration take; the trunk (and for the kick the legs) blend in and out
+## over MELEE_BLEND so they layer seamlessly on walk / run / jump.
+const PUNCH_T := 0.42                 # s
+const KICK_T := 0.68
+const MELEE_BLEND := 0.25             # fraction of the move spent blending in / out
+const PUNCH_P := 18.0                 # kg m/s delivered by a punch (effective mass ~2.5 kg at ~7 m/s)
+const KICK_P := 55.0                  # kg m/s front kick (~8 kg at ~7 m/s)
+const MELEE_R := 0.1 * H              # px contact radius at the fist / foot
 const STATE_NAMES := ["GROUND", "LEAP", "LAND_RUN", "LAND_STOP", "FLIP", "ROLL", "CLIMB", "HANG"]
 
 var facing := 1.0
@@ -58,6 +70,7 @@ var autotest := false   # demo/QA bot: walks to the nearest enemy and shoots it
 var muzzle_pos := Vector2.ZERO
 var cam_focus := Vector2.INF   # QA lab: fixed camera offset
 var qa := {}                   # QA: scripted input overrides
+var qa_run := false
 # whole-body rotation (flip / roll / swing), rad, forward-positive
 var spin := 0.0
 var spin_w := 0.0
@@ -86,13 +99,20 @@ var _grab := false
 var _grab_was := false
 var _grab_lock := false              # let go of a swing: grab must be re-pressed to catch again
 var _grab_drag := Vector2.ZERO
+var _punch := false
+var _kick := false
+var _melee_was := false
+var melee := 0                        # 0 none, 1 punch, 2 kick
+var melee_t := 0.0
+var _melee_hit := false
+var _mq := PhysicsShapeQueryParameters2D.new()
 var _q := PhysicsRayQueryParameters2D.new()
 
 func _ready() -> void:
 	Game.player = self
 	grab = Grab.new(self)
 	collision_layer = Game.LAYER_PLAYER
-	collision_mask = Game.LAYER_WORLD | Game.LAYER_PROP
+	collision_mask = Game.LAYER_WORLD   # furniture stands against the back wall: you pass in front of it
 	floor_snap_length = 8.0
 	floor_max_angle = deg_to_rad(50)
 	_q.collision_mask = Game.LAYER_WORLD
@@ -105,16 +125,12 @@ func _ready() -> void:
 	rig.z_index = 4
 	rig.z_as_relative = false
 	add_child(rig)
-	cam.zoom = Vector2(1.4, 1.4)
+	cam.zoom = Vector2(ZOOM, ZOOM)
 	cam.position_smoothing_enabled = true
 	cam.position_smoothing_speed = 6.0
 	cam.position = Vector2(0, -0.6 * H)
-	var b := Game.level.bounds
-	cam.limit_left = int(b.position.x)
-	cam.limit_right = int(b.end.x)
-	cam.limit_top = int(b.position.y)
-	cam.limit_bottom = int(b.end.y - 260)
 	add_child(cam)
+	Game.level.apply_camera(cam)
 func _read_input() -> void:
 	var hud := Game.hud
 	_move = hud.move
@@ -128,6 +144,8 @@ func _read_input() -> void:
 	_run = hud.running
 	_grab = hud.grab or Input.is_physical_key_pressed(KEY_G)
 	_grab_drag = hud.grab_drag
+	_punch = hud.punch
+	_kick = hud.kick
 	var kx := float(Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT)) \
 		- float(Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT))
 	if kx != 0.0:
@@ -146,6 +164,9 @@ func _read_input() -> void:
 		_grab = qa.get("grab", false) or Game.hud.grab
 		_grab_drag = qa.get("drag", _grab_drag)
 		_fire = qa.get("fire", false)
+		_run = qa_run
+		_punch = qa.get("punch", false) or Game.hud.punch
+		_kick = qa.get("kick", false) or Game.hud.kick
 		if qa.has("aim"):
 			_aim_in = qa["aim"]
 
@@ -197,7 +218,10 @@ func _physics_process(delta: float) -> void:
 	recoil = move_toward(recoil, 0.0, delta * 6.0)
 	_update_rig(delta)
 	grab.update(_hold_point(), delta)
-	if _fire and fire_cd <= 0.0 and not slung():
+	_melee_step(delta)
+	if state != HANG and state != CLIMB:
+		Game.level.check_doors(self, delta)
+	if _fire and fire_cd <= 0.0 and not slung() and melee == 0:
 		if fire_cd < -0.3:
 			_event("fire")
 		fire_cd = FIRE_INTERVAL
@@ -212,6 +236,8 @@ func _move_step(delta: float, pressed: bool, released: bool) -> void:
 		velocity.x = spin_dir * spin_w * ROLL_R
 	else:
 		var target := 0.0 if state == LAND_STOP else clampf(_move, -1.0, 1.0) * (RUN_SPEED if running else MAX_SPEED) * load_k
+		if melee == 2 and is_on_floor():   # standing on one leg
+			target *= 0.25
 		velocity.x = move_toward(velocity.x, target, (STOP_DECEL if state == LAND_STOP else ACCEL) * delta)
 	var grounded := is_on_floor()
 	if grounded:
@@ -241,7 +267,7 @@ func _move_step(delta: float, pressed: bool, released: bool) -> void:
 			else:
 				grab.release()
 	elif _grab and not _grab_lock and (pressed or not grounded) and state != ROLL:
-		if _try_grab(pressed, grounded):
+		if _try_grab(pressed and not (grounded and jump_pressed), grounded and not jump_pressed):   # jump + grab = reaching up: ledges and bars, not the chair at your feet
 			return
 	move_and_slide()
 	for i in get_slide_collision_count():   # push loose props
@@ -316,8 +342,8 @@ func _hold_point() -> Vector2:
 			return global_position + rig.transform * rig.pose.pos[SkeletonDef.L_HAND] + Vector2(0, 4)
 		Grab.TWO:
 			return global_position + Vector2(facing * 0.3 * H, -0.62 * H)
-		Grab.SHOULDER:
-			return global_position + Vector2(-facing * 0.02 * H, -0.86 * H)
+		Grab.SHOULDER:   # on top of the (animated) right shoulder joint
+			return global_position + rig.transform * rig.pose.pos[SkeletonDef.R_ARM]
 	return global_position
 
 ## Ledge in front within reach with standing room on top -> CLIMB.
@@ -399,6 +425,7 @@ func _start_hang(point: Vector2, anchor: StaticBody2D) -> void:
 	cs.shape = cap
 	_swing.add_child(cs)
 	var arm := 0.63 * H   # hips to the gripping hand, arm overhead
+	_swing.add_to_group("persist")
 	Game.fx_root.add_child(_swing)
 	var rot := wrapf(spin * spin_dir, -PI, PI) if state == FLIP else 0.0
 	_swing.global_transform = Transform2D(rot, point + Vector2(0, arm).rotated(rot))
@@ -407,11 +434,13 @@ func _start_hang(point: Vector2, anchor: StaticBody2D) -> void:
 	if anchor == null:
 		_hang_anchor = StaticBody2D.new()
 		_hang_anchor.collision_layer = 0
+		_hang_anchor.add_to_group("persist")
 		Game.fx_root.add_child(_hang_anchor)
 		_hang_anchor.global_position = point
 		anchor = _hang_anchor
 	_hang_pin = PinJoint2D.new()
 	_hang_pin.disable_collision = true
+	_hang_pin.add_to_group("persist")
 	Game.fx_root.add_child(_hang_pin)
 	_hang_pin.global_position = point
 	_hang_pin.node_a = _hang_pin.get_path_to(anchor)
@@ -528,6 +557,7 @@ func _update_rig(delta: float) -> void:
 		Grab.SHOULDER:
 			p.hand_r = Vector2(0.1 * H, 0.02 * H)
 			p.hand_l = Vector2(0.06 * H, -0.04 * H)
+	p.ik_l = true
 	match state:
 		GROUND:
 			if run_w > 0.0:
@@ -577,6 +607,8 @@ func _update_rig(delta: float) -> void:
 			var sh := Vector2(SkeletonDef.OFF[SkeletonDef.SPINE].x, HIP_Y) + SkeletonDef.OFF[SkeletonDef.CHEST] + SkeletonDef.OFF[SkeletonDef.R_ARM]
 			p.hand_l = _rig_point(hang_point)
 			p.hand_r = sh + stock + aim_r * 0.24 * H + down * 0.03 * H
+	if melee != 0:
+		_melee_pose(p)
 	p.finish(facing, delta)
 	var sh := p.pos[SkeletonDef.R_ARM]
 	var stock_fr := Vector2(sh.x * facing, sh.y) + stock
@@ -595,6 +627,92 @@ func _update_rig(delta: float) -> void:
 	rig.queue_redraw()
 	var gun_w := rig.transform * rig.gun_to
 	muzzle_pos = global_position + gun_w
+
+## PUNCH / KICK buttons: press starts a move (not mid-move, not while flipping,
+## rolling, climbing or hanging; punching needs a free hand: not while carrying).
+func _melee_step(delta: float) -> void:
+	var press := (_punch or _kick) and not _melee_was
+	_melee_was = _punch or _kick
+	if melee != 0:
+		melee_t += delta
+		var dur := PUNCH_T if melee == 1 else KICK_T
+		var strike: float = (MocapData.PUNCH_STRIKE if melee == 1 else MocapData.KICK_STRIKE) * dur
+		if not _melee_hit and melee_t >= strike:
+			_melee_hit = true
+			_strike()
+		if melee_t >= dur or state >= FLIP:
+			melee = 0
+		return
+	if not press or state >= FLIP:
+		return
+	if _kick:
+		melee = 2
+	elif grab.mode == Grab.NONE:
+		melee = 1
+	else:
+		return
+	melee_t = 0.0
+	_melee_hit = false
+	_event("%s" % ["", "punch", "kick"][melee])
+
+## Weight of the melee clip: smooth in, hold, smooth out.
+func _melee_w() -> float:
+	var u := melee_t / (PUNCH_T if melee == 1 else KICK_T)
+	return smoothstep(0.0, MELEE_BLEND, u) * (1.0 - smoothstep(1.0 - MELEE_BLEND, 1.0, u))
+
+func _melee_pose(p: Pose) -> void:
+	var u := melee_t / (PUNCH_T if melee == 1 else KICK_T)
+	var w := _melee_w()
+	if melee == 1:   # the far arm throws the cross; the trigger hand keeps the rifle
+		p.melee(MocapData.PUNCH, u, w, false, true)
+		p.ik_l = w < 0.05
+		p.hand_r = Vector2(0.06 * H, 0.1 * H) if w > 0.3 else p.hand_r
+	else:   # legs + trunk from the clip; the support foot stays planted (grounding)
+		p.melee(MocapData.KICK, u, w * (0.6 if state != GROUND else 1.0), true, false)
+		if p.lift_w > 0.0:
+			p.lift_w *= 1.0 - w
+
+## The fist / foot meets whatever is there: living enemies take a blunt hit
+## (damage + flinch, knock-down if strong), corpses / props get the impulse, a
+## kick smashes wooden furniture.
+func _strike() -> void:
+	var p := rig.pose
+	var tip: Vector2
+	if melee == 1:
+		tip = p.pos[SkeletonDef.L_HAND]
+	else:
+		var f := SkeletonDef.R_FOOT
+		tip = p.pos[f] + Vector2(Pose.TOE.x * facing, Pose.TOE.y).rotated(p.rot[f])
+	var at := global_position + rig.transform * tip
+	var dir := Vector2(facing, -0.15 if melee == 1 else -0.3).normalized()
+	var mom := (PUNCH_P if melee == 1 else KICK_P)
+	var c := CircleShape2D.new()
+	c.radius = MELEE_R
+	_mq.shape = c
+	_mq.transform = Transform2D(0.0, at)
+	_mq.collision_mask = Game.LAYER_ENEMY | Game.LAYER_PROP
+	var hit_e := {}
+	var n := 0
+	for r in get_world_2d().direct_space_state.intersect_shape(_mq, 12):
+		var o: Object = r["collider"]
+		if grab.bodies.has(o):
+			continue
+		if o is BodyPart and (o as BodyPart).enemy.alive and (o as BodyPart).attached:
+			var e := (o as BodyPart).enemy
+			if hit_e.has(e):
+				continue
+			hit_e[e] = true
+			e.blunt(o, at, dir * mom * PPM, 2.5 if melee == 1 else 8.0)
+			n += 1
+		elif o is Wood and melee == 2 and mom * PPM > Wood.BREAK_J:
+			(o as Wood).apply_impulse(dir * mom * PPM * 0.3, at - (o as Wood).global_position)
+			(o as Wood).break_at.call_deferred((o as Wood).to_local(at), dir)
+			n += 1
+		elif o is RigidBody2D and not (o as RigidBody2D).freeze:
+			var rb := o as RigidBody2D
+			rb.apply_impulse(dir * mom * PPM * 0.5, at - rb.global_position)
+			n += 1
+	_event("%s hit=%d at=%s" % [["", "punch", "kick"][melee], n, at.round()])
 
 ## Arms wrapped round the shins in a tuck.
 func _tuck_arms(p: Pose) -> void:

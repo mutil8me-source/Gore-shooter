@@ -31,6 +31,7 @@ var air_t := 0.5
 var ik := false                  # arms reach for hand_r / hand_l (offsets from the near shoulder, facing-right space)
 var hand_r := Vector2.ZERO
 var hand_l := Vector2.ZERO
+var ik_l := true                  # the far (left) arm follows hand_l (off: its angles come from a clip)
 var hand_abs := false             # hand_r / hand_l are rig-space points (facing right, needs lift_w = 1)
 var aim := Vector2.RIGHT          # facing-right space
 var react := PackedFloat32Array() # per-segment hit-reaction offsets (rad), cumulative down the chain
@@ -86,6 +87,26 @@ func clip(data: Array, u: float, loop: bool, w: float) -> float:
 		var r := deg_to_rad(lerpf(data[a + k], data[b + k], f))
 		rot[CLIP_SEG[k]] = lerp_angle(rot[CLIP_SEG[k]], r, w)
 	return lerpf(data[a + 10], data[b + 10], f) * H
+
+## Melee clip (MocapData.PUNCH / KICK, MELEE_STRIDE keys) at normalised time u
+## blended with weight w: the trunk always, the legs if `legs`, and the striking
+## arm (mocap right arm) onto the far arm L_ARM / L_FORE if `arm`. Returns the hip lift (px).
+func melee(data: Array, u: float, w: float, legs: bool, arm: bool) -> float:
+	var st := MocapData.MELEE_STRIDE
+	var n := data.size() / st
+	var x := clampf(u, 0.0, 1.0) * (n - 1)
+	var i0 := mini(int(x), n - 1)
+	var i1 := mini(i0 + 1, n - 1)
+	var f := x - int(x)
+	var a := i0 * st
+	var b := i1 * st
+	for k in (CLIP_SEG.size() if legs else 4):
+		rot[CLIP_SEG[k]] = lerp_angle(rot[CLIP_SEG[k]], deg_to_rad(lerpf(data[a + k], data[b + k], f)), w)
+	if arm:
+		rot[S.L_ARM] = lerp_angle(rot[S.L_ARM], deg_to_rad(lerpf(data[a + 10], data[b + 10], f)), w)
+		rot[S.L_FORE] = lerp_angle(rot[S.L_FORE], deg_to_rad(lerpf(data[a + 11], data[b + 11], f)), w)
+		rot[S.L_HAND] = rot[S.L_FORE]
+	return lerpf(data[a + 12], data[b + 12], f) * H
 
 ## Body-relative clip (MocapData TUCK/ROLL/CLIMB/HANG): the clip gives the body
 ## SHAPE relative to the hips; base = hips angle (rad) supplied by the caller
@@ -164,7 +185,7 @@ func _finish(facing: float, hip_y: float) -> void:
 		pos[i] = pos[p] + S.OFF[i].rotated(rot[p])
 	if ik:
 		var near := pos[S.R_ARM]
-		for k in 2:
+		for k in (2 if ik_l else 1):
 			var a := S.R_ARM + 3 * k
 			var sh := pos[a]
 			var to := ((hand_l if k else hand_r) - Vector2(0.0, lift) if hand_abs else near + (hand_l if k else hand_r)) - sh

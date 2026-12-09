@@ -8,7 +8,10 @@ extends Node2D
 ##  * Bleeders: wounds/stumps attached to body parts that drip/spurt over time.
 ##  * Kinds: BLOOD, SPARK, BRAIN (slow pinkish-grey matter), FROTH (bright,
 ##    aerated lung blood). Heart bleeders pulse fast while the heart beats.
-## Decal count is capped (ring buffer) for mobile performance.
+## Decal count is capped (ring buffer) for mobile performance. Decals belong to
+## the room (Level stores and restores them); the droplets redraw only while any fly.
+## A dead body's wounds jet only while its heart still beats (Enemy.heart_stop,
+## 2-3 s after death), then dribble out within ~1 s.
 ## SCALE trims every blood budget (caps, particle amounts, spray counts, bleed
 ## rates) uniformly: 0.7 = 30% less blood per enemy than the previous build.
 
@@ -36,6 +39,8 @@ var _decal_layer := Node2D.new()
 var _bleeders: Array[Dictionary] = []
 var _pool: Array[GPUParticles2D] = []
 var _pool_i := 0
+var _drawn := 0
+var jets := 0                     # QA: arterial jets still pumping from dead bodies
 
 func _ready() -> void:
 	z_index = 5
@@ -134,6 +139,27 @@ func add_decal(pos: Vector2, normal: Vector2, size: float, color: Color = DECAL_
 func decal_count() -> int:
 	return _decals.size()
 
+## Room change: the decals go with the room (Level keeps them); drops and wounds end.
+func take_decals() -> Array:
+	var out := _decals
+	_decals = []
+	_decal_head = 0
+	_decals_dirty = true
+	return out
+
+func restore(d: Array) -> void:
+	_decals = d
+	_decal_head = 0
+	_decals_dirty = true
+
+func clear() -> void:
+	drop_count = 0
+	_bleeders.clear()
+	for p in _pool:
+		p.emitting = false
+		p.restart()
+		p.emitting = false
+
 func _physics_process(delta: float) -> void:
 	_update_bleeders(delta)
 	var rects := Game.level.rects
@@ -169,7 +195,9 @@ func _physics_process(delta: float) -> void:
 		_pos[i] = np
 		_vel[i] = v
 		i += 1
-	queue_redraw()
+	if drop_count > 0 or _drawn > 0:   # redraw only while drops fly (and once to clear)
+		queue_redraw()
+		_drawn = drop_count
 	if _decals_dirty:
 		_decals_dirty = false
 		_decal_layer.queue_redraw()
@@ -185,6 +213,7 @@ func _update_bleeders(delta: float) -> void:
 	var now := Time.get_ticks_msec() * 0.001
 	var pulse := 0.6 + 0.4 * sin(now * 7.5)   # venous / passive spurt variation
 	var beat := pow(maxf(0.0, sin(now * TAU * HEART_HZ)), 3.0)   # sharp systolic spurts
+	jets = 0
 	for k in range(_bleeders.size() - 1, -1, -1):
 		var b := _bleeders[k]
 		var node: Node2D = b["node"] if is_instance_valid(b["node"]) else null
@@ -192,6 +221,18 @@ func _update_bleeders(delta: float) -> void:
 		if node == null or b["life"] <= 0.0:
 			_bleeders.remove_at(k)
 			continue
+		# the heart stops 2-3 s after death: jets collapse to a short passive dribble
+		var owner_e: Enemy = (node as BodyPart).enemy if node is BodyPart else null
+		if owner_e and not owner_e.heart_beating():
+			if not b.has("stopped"):
+				b["stopped"] = true
+				b["heart"] = null
+				b["speed"] = minf(b["speed"], 0.15)
+				b["rate"] *= 0.3
+				b["life"] = minf(b["life"], 1.2)
+				b["max"] = maxf(b["life"], 0.01)
+		elif owner_e and not owner_e.alive:
+			jets += 1
 		var frac: float = b["life"] / b["max"]
 		var heart: Enemy = b["heart"]
 		var beating := heart != null and is_instance_valid(heart) and heart.heart_beating()

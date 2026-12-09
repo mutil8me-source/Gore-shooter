@@ -1,7 +1,8 @@
 class_name Main
 extends Node2D
-## Scene root: assembles level, blood system, player,
-## enemies and HUD. Restart reloads the scene.
+## Scene root: assembles the house (Level loads one room at a time), blood
+## system, player, enemies and HUD. Restart reloads the scene.
+## QA: --room=Name starts in that room, --at=x,y places the player.
 
 ## QA lab scenes (?lab=name): one stationary enemy, the player fires `shots` at a
 ## point of a segment (local, H units); outcome dice can be forced via flags.
@@ -30,8 +31,14 @@ var _lab_shots := 0
 
 func _ready() -> void:
 	Game.main = self
+	Game.player = player
 	if Game.flag("dumplevel"):   # QA: geometry for qa/passable.py
-		print(level.dump())
+		print(Level.dump())
+		get_tree().quit()
+		return
+	if Game.flag("house"):   # room list with sizes and offsets (m)
+		for r in Level.house_report():
+			print("[house] ", r)
 		get_tree().quit()
 		return
 	Game.enemies.clear()
@@ -43,32 +50,29 @@ func _ready() -> void:
 	Game.fx_root = Node2D.new()
 	Game.fx_root.name = "FX"
 	add_child(Game.fx_root)
-	player.position = Vector2(150, -10) if Game.flag("indoor") else level.player_spawn
+	add_child(Hud.new())
+	if _lab:
+		for k in _lab[2]:
+			if Game.arg(k) == "":
+				Game._args[k] = _lab[2][k]
+	var start := Game.arg("room") if Game.arg("room") != "" and not _lab else "Lobby"
+	level.load_room(start)
+	player.position = level.player_spawn
+	if _lab:
+		player.position = Vector2(Rooms.ROOMS["Lobby"].qa.lab[0] * SkeletonDef.PPM, -10)
 	if Game.arg("at") != "":   # QA: start at x,y
 		var at := Game.arg("at").split(",")
 		player.position = Vector2(at[0].to_float(), at[1].to_float())
 	player.autotest = Game.flag("autotest")
 	add_child(player)
-	var spawns := level.enemy_spawns
 	if _lab:
-		for k in _lab[2]:
-			if Game.arg(k) == "":
-				Game._args[k] = _lab[2][k]
-		spawns = [player.position + Vector2(230, 0)]
+		spawn_enemy(player.position + Vector2(230, 0), "")
 	for i in Game.arg("bench").to_int():   # perf/memory bench: extra idle enemies
-		spawns.append(level.enemy_spawns[0] + Vector2(60 * i, 0))
-	if Game.flag("noenemies"):
-		spawns = []
-	for sp in spawns:
-		var e := Enemy.new()
-		e.root_pos = sp
-		e.ai = _lab.is_empty()
-		add_child(e)
-		Game.enemies.append(e)
+		spawn_enemy(player.position + Vector2(300 + 60 * i, 0), "")
 	var zoom := Game.arg("zoom").to_float()
 	if zoom > 0.0:
 		player.cam.zoom = Vector2(zoom, zoom)
-	add_child(Hud.new())
+	level.apply_camera(player.cam)
 	if Game.arg("qa") != "":
 		add_child(QaDriver.new())
 
@@ -115,8 +119,18 @@ func _print_status() -> void:
 		" drops=", Game.blood.drop_count, " decals=", Game.blood.decal_count(), " bodies=", Performance.get_monitor(Performance.PHYSICS_2D_ACTIVE_OBJECTS),
 		" mem_kb=", roundi(Performance.get_monitor(Performance.MEMORY_STATIC) / 1024.0), " objs=", Performance.get_monitor(Performance.OBJECT_COUNT))
 
+func spawn_enemy(at: Vector2, id: String) -> Enemy:
+	var e := Enemy.new()
+	e.root_pos = at
+	e.spawn_id = id
+	e.ai = _lab.is_empty()
+	add_child(e)
+	Game.enemies.append(e)
+	return e
+
 func on_enemy_killed(e: Enemy) -> void:
 	player.kills += 1
+	level.on_enemy_killed(e)
 	if player.autotest:
 		print("[autotest] enemy killed at ", e.root_pos, " kills=", player.kills, " t=", Time.get_ticks_msec())
 

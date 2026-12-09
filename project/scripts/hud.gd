@@ -3,19 +3,22 @@ extends CanvasLayer
 ## Touch HUD (fully multi-touch, every finger tracked by its touch index):
 ##  * left stick (floating, bottom-left zone): x walks, direction aims 360 deg;
 ##    double-tap and hold the second tap to run;
-##  * FIRE and JUMP buttons on the far right, GRAB above JUMP (each with its own
-##    tap-aim dead zone). GRAB: hold = carry / hang / climb, let go = drop;
+##  * right thumb cluster (each button has its own tap-aim dead zone):
+##    JUMP bottom right, FIRE left of it, GRAB above JUMP, PUNCH and KICK in an
+##    arc to the left of GRAB. GRAB: hold = carry / hang / climb, let go = drop;
 ##    drag the GRAB finger and let go = throw OPPOSITE to the drag (slingshot);
 ##  * any other touch is tap-to-aim: aims at the finger and fires while held,
 ##    the aim follows the finger as it drags (overrides the stick aim);
-##  * restart / fullscreen buttons, FPS counter.
+##  * restart / fullscreen buttons, FPS + frame-time readout (top-left corner),
+##    room-change fade. The overlay only redraws when something on it changed.
 ## Mouse + keyboard fallback: mouse aims, LMB fires, A/D walk, Shift runs, W/Space jump.
 
 const STICK_R := 85.0
 const ZONE_R := 190.0             # stick touch zone around the rest position
-const FIRE_R := 76.0
-const JUMP_R := 64.0
-const GRAB_R := 56.0
+const FIRE_R := 72.0
+const JUMP_R := 62.0
+const GRAB_R := 52.0
+const MELEE_R := 48.0
 const DEAD := 1.2                 # button dead zone = radius * DEAD
 const DOUBLE_TAP := 0.3           # s
 const FONT_COL := Color(1, 1, 1, 0.9)
@@ -28,6 +31,8 @@ var tap_pos := Vector2.ZERO       # its screen position
 var firing := false
 var jump := false
 var grab := false
+var punch := false
+var kick := false
 var grab_drag := Vector2.ZERO     # GRAB finger offset from where it pressed (screen px)
 var mouse_active := false
 
@@ -35,6 +40,8 @@ var _stick_i := -1
 var _fire_i := -1
 var _jump_i := -1
 var _grab_i := -1
+var _punch_i := -1
+var _kick_i := -1
 var _grab_o := Vector2.ZERO
 var _tap_i := -1
 var _origin := Vector2.ZERO
@@ -48,6 +55,12 @@ var _rest := Vector2.ZERO
 var _fire_c := Vector2.ZERO
 var _jump_c := Vector2.ZERO
 var _grab_c := Vector2.ZERO
+var _punch_c := Vector2.ZERO
+var _kick_c := Vector2.ZERO
+var _fade_t := 0.0
+var _fade_len := 0.0
+var _sig := 0
+var _ms := 16.7
 var _btn: Array[Rect2] = []
 var _overlay := Control.new()
 var _msg_t := 8.0
@@ -71,11 +84,14 @@ func _layout() -> void:
 		return
 	_size = s
 	_rest = Vector2(185.0, s.y - 190.0)
-	_jump_c = Vector2(s.x - 110.0, s.y - 150.0)
-	_fire_c = Vector2(s.x - 295.0, s.y - 150.0)
-	_grab_c = Vector2(s.x - 110.0, s.y - 330.0)
-	_btn[0] = Rect2(16, 14, 150, 50)
+	_jump_c = Vector2(s.x - 110.0, s.y - 130.0)
+	_fire_c = Vector2(s.x - 290.0, s.y - 140.0)
+	_grab_c = Vector2(s.x - 110.0, s.y - 310.0)
+	_punch_c = Vector2(s.x - 250.0, s.y - 320.0)
+	_kick_c = Vector2(s.x - 395.0, s.y - 280.0)
+	_btn[0] = Rect2(s.x - 292, 14, 130, 50)
 	_btn[1] = Rect2(s.x - 146, 14, 130, 50)
+	_sig = -1
 
 func _press_button(p: Vector2) -> bool:
 	for k in _btn.size():
@@ -129,6 +145,10 @@ func _touch_down(idx: int, p: Vector2) -> void:
 		_grab_i = idx
 		_grab_o = p
 		grab_drag = Vector2.ZERO
+	elif p.distance_to(_punch_c) < MELEE_R * DEAD:
+		_punch_i = idx
+	elif p.distance_to(_kick_c) < MELEE_R * DEAD:
+		_kick_i = idx
 	elif p.distance_to(_rest) < ZONE_R and _stick_i == -1:
 		_stick_i = idx
 		_origin = p
@@ -159,6 +179,10 @@ func _touch_up(idx: int) -> void:
 		_jump_i = -1
 	elif idx == _grab_i:
 		_grab_i = -1
+	elif idx == _punch_i:
+		_punch_i = -1
+	elif idx == _kick_i:
+		_kick_i = -1
 	elif idx == _tap_i:
 		_tap_i = -1
 
@@ -170,12 +194,27 @@ func _process(delta: float) -> void:
 	firing = (tap or _fire_i != -1) and not mouse_active
 	jump = _jump_i != -1
 	grab = _grab_i != -1
+	punch = _punch_i != -1 or Input.is_physical_key_pressed(KEY_F)
+	kick = _kick_i != -1 or Input.is_physical_key_pressed(KEY_V)
 	_msg_t -= delta
 	_fps_t += delta
+	_ms = lerpf(_ms, delta * 1000.0, 0.1)
 	if _fps_t > 0.5:
 		_fps_t = 0.0
-		_fps_str = "FPS %d   |   kills %d" % [Engine.get_frames_per_second(), Game.player.kills]
-	_overlay.queue_redraw()
+		_fps_str = "%d fps  %.1f ms  kills %d" % [Engine.get_frames_per_second(), _ms, Game.player.kills]
+	if _fade_t > 0.0:
+		_fade_t -= delta
+	# redraw only on change (the HUD used to redraw every frame)
+	var sig := hash([_stick_i, _pos.round() if _stick_i != -1 else Vector2.ZERO, running, tap, tap_pos.round() if tap else Vector2.ZERO,
+		_fire_i, jump, grab, punch, kick, grab_drag.round() if grab else Vector2.ZERO, _fps_str, _size, Game.level.room])
+	if sig != _sig or _msg_t > -0.1 or _fade_t > -0.05:
+		_sig = sig
+		_overlay.queue_redraw()
+
+## Room change: black fade out over t, back in over t.
+func fade(t: float) -> void:
+	_fade_len = t
+	_fade_t = 2.0 * t
 
 func _on_draw() -> void:
 	var c := _overlay
@@ -230,7 +269,24 @@ func _on_draw() -> void:
 		c.draw_rect(r, Color(1, 1, 1, 0.5), false, 2.0)
 		var label := "RESTART" if k == 0 else "FULLSCREEN"
 		c.draw_string(font, Vector2(r.position.x, r.get_center().y + 7), label, HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 18, FONT_COL)
-	c.draw_string(font, Vector2(0, 40), _fps_str, HORIZONTAL_ALIGNMENT_CENTER, s.x, 20, Color(1, 1, 1, 0.85))
+	_melee_btn(c, font, _punch_c, punch, "PUNCH", Color(0.95, 0.6, 0.15))
+	_melee_btn(c, font, _kick_c, kick, "KICK", Color(0.75, 0.4, 0.95))
+	c.draw_rect(Rect2(0, 0, 230, 26), Color(0, 0, 0, 0.4))
+	c.draw_string(font, Vector2(8, 19), _fps_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1, 1, 1, 0.9))
+	c.draw_string(font, Vector2(8, 44), Game.level.room, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1, 1, 1, 0.6))
+	if _fade_t > 0.0 and _fade_len > 0.0:
+		c.draw_rect(Rect2(Vector2.ZERO, s), Color(0, 0, 0, clampf(1.0 - absf(_fade_t - _fade_len) / _fade_len, 0.0, 1.0)))
 	if _msg_t > 0.0:
-		c.draw_string(font, Vector2(0, 90), "Stick: walk + aim (double-tap & hold = run)   Tap: aim + fire   JUMP in the air: flip   GRAB: hold = carry/climb/hang, drag + let go = throw",
+		c.draw_string(font, Vector2(0, 90), "Stick: walk + aim (double-tap & hold = run)   Tap: aim + fire   JUMP in the air: flip   GRAB: hold = carry/climb/hang, drag + let go = throw   PUNCH / KICK: melee   Walk into a door: next room",
 			HORIZONTAL_ALIGNMENT_CENTER, s.x, 18, Color(1, 1, 1, 0.8 * clampf(_msg_t, 0.0, 1.0)))
+
+func _melee_btn(c: Control, font: Font, at: Vector2, on: bool, label: String, col: Color) -> void:
+	c.draw_circle(at, MELEE_R, Color(col, 0.5 if on else 0.25))
+	c.draw_arc(at, MELEE_R, 0, TAU, 36, Color(col.lightened(0.4), 0.9), 3.0)
+	if label == "PUNCH":   # fist
+		c.draw_rect(Rect2(at + Vector2(-14, -12), Vector2(26, 22)), Color(1, 1, 1, 0.85))
+		c.draw_rect(Rect2(at + Vector2(-20, -4), Vector2(8, 14)), Color(1, 1, 1, 0.85))
+	else:   # boot
+		c.draw_line(at + Vector2(-6, -20), at + Vector2(-6, 8), Color(1, 1, 1, 0.85), 9.0)
+		c.draw_line(at + Vector2(-10, 10), at + Vector2(18, 10), Color(1, 1, 1, 0.85), 10.0)
+	c.draw_string(font, at + Vector2(-MELEE_R, -MELEE_R - 8), label, HORIZONTAL_ALIGNMENT_CENTER, MELEE_R * 2, 16, Color(col.lightened(0.5), 0.85))

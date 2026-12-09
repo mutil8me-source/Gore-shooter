@@ -46,7 +46,7 @@ if (q.includes('controls')) {
   await wait(1200);
   // 2. FIRE button fires without changing the aim
   i = logs.length;
-  const F = { ...g(-295, -150), id: 3 };
+  const F = { ...g(-290, -140), id: 3 };
   await touch('touchStart', [F]);
   await wait(1500);
   const st2 = since(i, /\[status\].*firing=true/);
@@ -57,7 +57,7 @@ if (q.includes('controls')) {
   await wait(500);
   // 3. JUMP button
   i = logs.length;
-  const J = { ...g(-110, -150), id: 4 };
+  const J = { ...g(-110, -130), id: 4 };
   await touch('touchStart', [J]);
   await wait(250);
   await touch('touchEnd', []);
@@ -79,12 +79,23 @@ if (q.includes('controls')) {
   check('running jump = mocap leap', !!since(i, /\[event\] jump leap=true/));
   // 5. GRAB button (above JUMP): its own dead zone, multi-touch with the stick
   i = logs.length;
-  const G = { ...g(-110, -330), id: 5 };
+  const G = { ...g(-110, -310), id: 5 };
   await touch('touchStart', [{ ...L, x: L.x + 30 }, { ...G, x: G.x + 60 * k }]);   // inside 1.2 r
   await wait(1300);
   check('grab button (dead zone, with stick held)', !!since(i, /\[status\].*grab=true/) && !since(i, /\[status\].*firing=true/));
   await touch('touchEnd', []);
   await wait(600);
+  // 6. PUNCH and KICK (far right, above FIRE): dead zones, multi-touch with the stick
+  for (const [name, x, y, id] of [['punch', -250, -320, 6], ['kick', -395, -280, 8]]) {
+    i = logs.length;
+    const B = { ...g(x, y), id };
+    await touch('touchStart', [{ ...L, x: L.x + 30 }, { ...B, x: B.x + 52 * k }]);   // inside 1.2 r, stick held
+    await wait(300);
+    await touch('touchEnd', []);
+    await wait(900);
+    check(`${name} button (dead zone, with stick held)`, !!since(i, new RegExp(`\\[event\\] ${name}`)) && !since(i, /\[event\] fire/));
+    await wait(300);
+  }
   // hold stick + tap-aim for the screenshot
   await touch('touchStart', [{ ...L, x: L.x + 40 }, { x: vp.width * 0.7, y: vp.height * 0.4, id: 9 }]);
   await wait(600);

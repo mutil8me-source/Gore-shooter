@@ -6,8 +6,14 @@ extends RefCounted
 ## What you get depends only on the connected mass:
 ##   < 6 kg          ONE hand  - dangles from the free hand on a pin joint; the
 ##                               rifle stays in the trigger hand (aim + fire);
-##   ragdoll >= 6 kg SHOULDER  - fireman's carry: hips pinned to the shoulder,
-##                               the rest drapes and flops; rifle slung;
+##   ragdoll >= 6 kg SHOULDER  - fireman's carry: the pelvis lies across the
+##                               shoulder, held (kinematic) belly-down with its
+##                               spine pointing behind you, so the torso and arms
+##                               hang down your back and the legs down your front
+##                               (the hip and spine joints fold the body over).
+##                               It cannot spin; the limbs swing with your gait.
+##                               The corpse is mirrored to face your back, and again
+##                               whenever you turn round. Rifle slung;
 ##   object >= 6 kg  TWO hands - held in front (kinematic); rifle slung.
 ## Throwing is limited by real human throwing work (THROW_E): v = sqrt(2E/m),
 ## so a 5 kg head flies ~9 m/s while an 80 kg body manages ~2 m/s.
@@ -22,6 +28,16 @@ const THROW_E := 200.0            # J at full draw (strong overarm/whole-body th
 const THROW_V_MAX := 18.0 * PPM   # px/s
 const LIFT_T := 0.3               # s to bring a body up to the hand / shoulder
 const HIT_WINDOW := 1.5           # s a thrown body counts as a projectile
+const CARRY_W_MAX := 25.0         # rad/s and px/s caps on carried limbs (relative to the carrier)
+const CARRY_V_MAX := 700.0
+const CARRY_BACK := 0.02          # (x H) pelvis behind the shoulder line, so the trunk hangs down the back
+const CARRY_TILT := 0.5           # rad the carried pelvis tips down behind you
+const CARRY_DAMP := 6.0           # angular damping on carried limbs (they swing, not flail)
+const HOLD_K := 14.0              # 1/s: the carrier's arm round the legs / back steadies the drape
+## carried drape (direction of each segment, facing-forward space: +x = in front of the carrier)
+## (only the legs: the trunk just hangs by gravity within its joint limits)
+const DRAPE := {SkeletonDef.R_THIGH: Vector2(0.45, 1.0), SkeletonDef.L_THIGH: Vector2(0.55, 1.0),
+	SkeletonDef.R_SHIN: Vector2(0.0, 1.0), SkeletonDef.L_SHIN: Vector2(0.05, 1.0)}
 
 var player: Player
 var mode := NONE
@@ -31,6 +47,8 @@ var mass := 0.0
 var _anchor: StaticBody2D
 var _pin: PinJoint2D
 var _lift := 0.0
+var _damp := {}                   # body -> [linear_damp, angular_damp] before the carry
+var _side := 0.0                  # facing the carry was arranged for
 var _q := PhysicsShapeQueryParameters2D.new()
 var _circle := CircleShape2D.new()
 
@@ -91,13 +109,20 @@ func try_grab(hand: Vector2) -> bool:
 		b.freeze = false
 		b.sleeping = false
 	_lift = 0.0
-	if mode == TWO:
+	if mode == TWO or mode == SHOULDER:
 		body.freeze_mode = RigidBody2D.FREEZE_MODE_KINEMATIC
 		body.freeze = true
+		if mode == SHOULDER:
+			_side = 0.0
+			for b in bodies:
+				_damp[b] = [b.linear_damp, b.angular_damp]
+				b.angular_damp = CARRY_DAMP
+				b.linear_damp = 0.5
 	else:
 		_anchor = StaticBody2D.new()
 		_anchor.collision_layer = 0
 		_anchor.collision_mask = 0
+		_anchor.add_to_group("persist")
 		Game.fx_root.add_child(_anchor)
 		_anchor.global_position = body.global_position
 		_pin = PinJoint2D.new()
@@ -125,10 +150,68 @@ func update(target: Vector2, delta: float) -> void:
 	_lift = minf(1.0, _lift + delta / LIFT_T)
 	var k := smoothstep(0.0, 1.0, _lift)
 	if mode == TWO:
+		body.freeze = true
 		var t := body.global_transform
 		body.global_transform = Transform2D(lerp_angle(t.get_rotation(), 0.0, k), t.origin.lerp(target, k))
+	elif mode == SHOULDER:
+		_carry(target, k)
 	else:
 		_anchor.global_position = _anchor.global_position.lerp(target, k)
+
+## Room change: everything held was translated by shift.
+## The held kinematic body is dynamic for one step (a teleported kinematic body
+## would get the jump as velocity and fling whatever is pinned to it).
+func moved(shift: Vector2) -> void:
+	if _anchor:
+		_anchor.global_position += shift
+	if body and body.freeze:
+		body.freeze = false
+		body.linear_velocity = Vector2.ZERO
+		body.angular_velocity = 0.0
+
+## Fireman's carry: the pelvis frame goes to the shoulder, belly down, its up
+## axis (towards the spine) pointing behind the carrier and tipped down a little.
+func _carry(target: Vector2, k: float) -> void:
+	var f := player.facing
+	var bp := body as BodyPart
+	if bp == null or bp.idx != SkeletonDef.HIPS:   # a torso piece etc.: just held still on the shoulder
+		var t := body.global_transform
+		body.global_transform = Transform2D(t.get_rotation(), t.origin.lerp(target, k))
+		return
+	var up := Vector2(-f * cos(CARRY_TILT), sin(CARRY_TILT))
+	var rot := atan2(up.x, -up.y)
+	# the belly (between the hip joint and the spine) rests on the shoulder
+	var at := target + Vector2(-f * CARRY_BACK * H, -0.045 * H)
+	if f != _side:   # face the carrier's back (belly on the shoulder, jackknifed over it)
+		_side = f
+		if bp.facing != -f:   # mirror about the line that takes the pelvis to its new place: nothing jumps
+			# (dynamic for this step: a kinematic body teleported through 180 deg would get a huge
+			# spin from the solver and fling the chain)
+			bp.freeze = false
+			bp.enemy.mirror_corpse(0.5 * (bp.seg_xform().origin.x + at.x))
+			bp.linear_velocity = Vector2.ZERO
+			bp.angular_velocity = 0.0
+			return
+	if not bp.freeze:
+		bp.freeze = true
+	var cur := bp.seg_xform()
+	bp.place(Transform2D(lerp_angle(cur.get_rotation(), rot, k), cur.origin.lerp(at, k)))
+	for i in DRAPE:   # steady the drape (legs held, trunk down the back): angular velocity towards it
+		var p: BodyPart = bp.enemy.parts[i]
+		if not bodies.has(p):
+			continue
+		var d: Vector2 = DRAPE[i] * Vector2(f, 1.0)
+		var err := wrapf(atan2(-d.x, d.y) - p.global_rotation, -PI, PI)
+		p.angular_velocity = lerpf(p.angular_velocity, clampf(err * HOLD_K, -8.0, 8.0), 0.35 * k)
+	for p in bodies:   # safety net: the jointed chain must never run away (a blow-up turns into NaN)
+		if p != bp and p is RigidBody2D:
+			p.angular_velocity = clampf(p.angular_velocity, -CARRY_W_MAX, CARRY_W_MAX)
+			p.linear_velocity = player.velocity + (p.linear_velocity - player.velocity).limit_length(CARRY_V_MAX)
+	var head: BodyPart = bp.enemy.parts[SkeletonDef.HEAD]   # neck muscle tone: the head follows the chest, no flopping
+	var chest: BodyPart = bp.enemy.parts[SkeletonDef.CHEST]
+	if bodies.has(head) and bodies.has(chest):
+		var e2 := wrapf(chest.global_rotation - head.global_rotation, -PI, PI)
+		head.angular_velocity = lerpf(head.angular_velocity, chest.angular_velocity + clampf(e2 * 6.0, -6.0, 6.0), 0.25 * k)
 
 ## Lets go; with dir/strength (0..1) it is a throw.
 func release(dir := Vector2.ZERO, strength := 0.0) -> void:
@@ -158,25 +241,38 @@ func _release() -> void:
 		if is_instance_valid(b):
 			b.remove_collision_exception_with(player)
 			player.remove_collision_exception_with(b)
-			if b == body and mode == TWO:
+			if b == body and (mode == TWO or mode == SHOULDER):
 				b.freeze = false
+			if _damp.has(b):
+				b.linear_damp = _damp[b][0]
+				b.angular_damp = _damp[b][1]
+	_damp.clear()
 	mode = NONE
 	body = null
 	bodies.clear()
 
-## A thrown body hits enemies (blunt impact) for a moment; furniture checks its
-## own contact impulses (Wood) so it breaks too.
+## A thrown body hits living enemies for HIT_WINDOW s: it collides with them
+## (ENEMY added to its mask) and each enemy struck takes one blunt hit from the
+## pre-impact momentum (damage, flinch / knock-down, wounds if heavy or fast);
+## furniture checks its own contact impulses (Wood) so it breaks too.
 func _arm(b: RigidBody2D) -> void:
 	var was := b.contact_monitor
+	var mask := b.collision_mask
 	b.contact_monitor = true
 	b.max_contacts_reported = maxi(b.max_contacts_reported, 2)
+	b.collision_mask = mask | Game.LAYER_ENEMY
 	var v0 := b.linear_velocity
+	var struck := {}
+	var m := mass
 	var hit := func(other: Node) -> void:
 		if not is_instance_valid(b):
 			return
 		var v := b.linear_velocity if b.linear_velocity.length() > v0.length() * 0.8 else v0 * 0.8   # pre-impact
-		if other is BodyPart and (other as BodyPart).enemy.alive:
-			(other as BodyPart).enemy.blunt(other, b.global_position, v * b.mass)
+		if other is BodyPart and (other as BodyPart).enemy.alive and not bodies.has(other):
+			var e := (other as BodyPart).enemy
+			if not struck.has(e) and not (b is BodyPart and (b as BodyPart).enemy == e):
+				struck[e] = true
+				e.blunt(other, b.global_position, v * m, m)
 		elif other is Wood and v.length() * b.mass > Wood.BREAK_J:   # thrown things smash furniture
 			(other as Wood).break_at.call_deferred((other as Wood).to_local(b.global_position), v.normalized())
 	b.body_entered.connect(hit)
@@ -185,4 +281,5 @@ func _arm(b: RigidBody2D) -> void:
 		var o := instance_from_id(id) as RigidBody2D
 		if o:
 			o.body_entered.disconnect(hit)
-			o.contact_monitor = was)
+			o.contact_monitor = was
+			o.collision_mask = mask)

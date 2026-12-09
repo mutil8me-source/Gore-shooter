@@ -85,6 +85,17 @@ func _draw_frag(f: RigidBody2D) -> void:
 	if pts.size() >= 3:
 		f.draw_colored_polygon(pts, f.get_meta("col", BodyDraw.BONE))
 
+## Room change: frees ropes, hides fragments, forgets pieces.
+func clear() -> void:
+	for r in MAX_ROPES:
+		_n[r] = 0
+	for i in MAX_FRAGS:
+		_frag_t[i] = 0.0
+		_frags[i].process_mode = Node.PROCESS_MODE_DISABLED
+		_frags[i].visible = false
+	_pieces.clear()
+	queue_redraw()
+
 ## Starts an intestine rope paying out of the wound at world pos (oldest rope reused).
 func spill(part: BodyPart, pos: Vector2, dir: Vector2) -> bool:
 	var r := _rope_i

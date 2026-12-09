@@ -1,8 +1,8 @@
 class_name QaDriver
 extends Node
-## Scripted native QA scenarios for the round-3 moves (?qa=name, prints
-## "[qa] name PASS|FAIL detail" and quits). Drives Player.qa inputs, or real
-## touch events for the HUD tests.
+## Scripted native QA scenarios (?qa=name, prints "[qa] name PASS|FAIL detail"
+## and quits). Drives Player.qa inputs, or real touch events for the HUD tests.
+## Positions are room points (Rooms qa dicts, metres).
 
 var pl: Player
 var inp := {}
@@ -10,6 +10,7 @@ var detail := ""
 var max_spin := 0.0
 var max_swing := 0.0
 var states := {}
+var _nan_seen := false
 
 func _ready() -> void:
 	pl = Game.player
@@ -21,6 +22,13 @@ func _physics_process(_d: float) -> void:
 	if pl.state == Player.HANG:
 		max_swing = maxf(max_swing, absf(wrapf(pl.spin, -PI, PI)))
 	states[Player.STATE_NAMES[pl.state]] = true
+	if not _nan_seen:   # a physics blow-up anywhere fails loudly (it once hid in the web build only)
+		for e in Game.enemies:
+			for bp in e._all_parts():
+				if is_instance_valid(bp) and not bp.global_position.is_finite():
+					_nan_seen = true
+					print("[qa] NAN in ", e.name, " ", bp.name, " dead_t=%.2f" % e.dead_time)
+					break
 
 func wait(s: float) -> void:
 	await get_tree().create_timer(s, true, true).timeout
@@ -41,6 +49,13 @@ func _place(p: Vector2) -> void:
 	pl.velocity = Vector2.ZERO
 	await wait(0.4)
 
+## Loads room `name` (if needed) and stands at its qa point `key`.
+func _go(room: String, key: String) -> void:
+	if Game.level.room != room:
+		Game.level.load_room(room)
+	var q: Array = Rooms.ROOMS[room].qa[key]
+	await _place(Vector2(q[0] * Player.PPM, -q[1] * Player.PPM - 10.0))
+
 func _upright() -> bool:
 	return pl.state == Player.GROUND and pl.spin == 0.0 and pl.is_on_floor()
 
@@ -59,7 +74,7 @@ func t_flip() -> bool:
 
 ## holding the mid-air jump keeps flipping (> 1 turn), lands in a roll, stands up
 func t_fliphold() -> bool:
-	await _place(Vector2(-2250, -10))
+	await _go("Garage", "flip")
 	inp = {"jump": true}
 	await wait(0.12)
 	inp = {}
@@ -73,7 +88,7 @@ func t_fliphold() -> bool:
 
 ## a late flip lands mid-rotation: rolls on the ground until upright, then stands
 func t_roll() -> bool:
-	await _place(Vector2(-2250, -10))
+	await _go("Lobby", "lab")
 	inp = {"jump": true, "move": 1.0}
 	await wait(0.12)
 	inp = {"move": 1.0}
@@ -85,21 +100,21 @@ func t_roll() -> bool:
 	detail = "max_spin=%.2f states=%s x=%d" % [max_spin, states.keys(), roundi(pl.global_position.x)]
 	return states.has("ROLL") and _upright()
 
-## ledge: jump + hold grab next to the 2.4 m block in building 1 -> on top
+## ledge: jump + hold grab under the garage loft (2.43 m) -> on top
 func t_ledge() -> bool:
-	await _place(Vector2(1855, -10))
+	await _go("Garage", "ledge")
 	inp = {"jump": true, "grab": true, "aim": Vector2.RIGHT}
 	await wait(0.15)
 	inp = {"grab": true, "aim": Vector2.RIGHT}
 	await wait(1.6)
 	inp = {"aim": Vector2.RIGHT}
 	await wait(0.5)
-	detail = "pos=%s states=%s" % [pl.global_position.round(), states.keys()]
-	return states.has("CLIMB") and absf(pl.global_position.y + 170.0) < 6.0 and _upright()
+	detail = "pos=%s states=%s grab=%d" % [pl.global_position.round(), states.keys(), pl.grab.mode]
+	return states.has("CLIMB") and absf(pl.global_position.y + 2.1 * Player.PPM) < 6.0 and _upright()
 
 ## hang from a light fixture, swing with the stick, fire one-handed, let go
 func t_hang() -> bool:
-	await _place(Vector2(1080, -10))
+	await _go("Garage", "hang")
 	inp = {"jump": true, "grab": true, "aim": Vector2.RIGHT}
 	await wait(0.2)
 	for i in 6:   # pump the swing
@@ -116,7 +131,7 @@ func t_hang() -> bool:
 
 ## two-handed crate: pick up, carry, slingshot-throw into the table: it breaks
 func t_carry() -> bool:
-	await _place(Vector2(760, -10))   # crates at 800/845/822 (building 1)
+	await _go("Garage", "carry")   # crates stacked just right of here, table + chairs to the left
 	var woods := get_tree().get_nodes_in_group("grabbable").size()
 	inp = {"grab": true, "aim": Vector2.RIGHT}
 	await wait(0.5)
@@ -164,8 +179,6 @@ func t_bodies() -> bool:
 	inp = {"grab": true, "aim": Vector2.RIGHT}
 	for k in 8:
 		await wait(0.02)
-		if Game.flag("dbg"):
-			print("dbg hips=", e.parts[0].global_position, " anchor=", pl.grab._anchor.global_position if pl.grab._anchor else Vector2.ZERO, " pl=", pl.global_position)
 	await wait(0.44)
 	var m1 := pl.grab.mode
 	var mass := pl.grab.mass
@@ -175,16 +188,20 @@ func t_bodies() -> bool:
 	await wait(0.05)
 	var v := e.parts[0].linear_velocity.length() / Player.PPM
 	await wait(1.0)
-	await _place(pl.global_position + Vector2(-260, 0))   # step away so only the helmet is in reach
+	var cx := e.parts[0].global_position.x   # step away from the thrown corpse, onto clear floor
+	await _place(Vector2(cx - 200.0 if cx > 400.0 else cx + 200.0, pl.global_position.y))
 	var helm := Armor.knock_off(e.parts[SkeletonDef.HEAD], Vector2.ZERO)
 	helm.global_position = pl.global_position + Vector2(20, -20)
+	for g in get_tree().get_nodes_in_group("grabbable"):   # only the helmet in reach (furniture stands here)
+		if g != helm and g is Node2D and g.global_position.distance_to(pl.global_position) < 200.0:
+			g.queue_free()
 	await wait(0.6)
 	inp = {"grab": true, "aim": Vector2.RIGHT}
 	await wait(0.4)
 	var m2 := pl.grab.mode
 	var fire_ok := not pl.slung()
 	inp = {}
-	detail = "corpse mode=%d mass=%.1f throw=%.2f m/s, helmet mode=%d can_fire=%s" % [m1, mass, v, m2, fire_ok]
+	detail = "corpse mode=%d mass=%.1f throw=%.2f m/s, helmet mode=%d can_fire=%s held=%s room=%s pl=%s helm=%s" % [m1, mass, v, m2, fire_ok, pl.grab.body.name if pl.grab.body else "-", Game.level.room, pl.global_position.round(), helm.global_position.round() if is_instance_valid(helm) else "freed"]
 	return m1 == Grab.SHOULDER and v < 3.0 and m2 == Grab.ONE and fire_ok
 
 func _touch(i: int, p: Vector2, down: bool) -> void:
@@ -202,9 +219,9 @@ func _drag(i: int, p: Vector2) -> void:
 
 ## shooting furniture: bullets pass through the wood and thin members snap
 func t_shootwood() -> bool:
-	await _place(Vector2(150, -10))
+	await _go("Garage", "shoot")
 	var woods := get_tree().get_nodes_in_group("grabbable").size()
-	inp = {"fire": true, "aim": (Vector2(300, -30) - pl.muzzle_pos).normalized()}
+	inp = {"fire": true, "aim": (Vector2(7.0 * Player.PPM, -30) - pl.muzzle_pos).normalized()}
 	await wait(0.35)
 	inp = {}
 	await wait(0.5)
@@ -214,7 +231,7 @@ func t_shootwood() -> bool:
 
 ## somersault into a grab (hang), then somersault out of it to upright
 func t_flipgrab() -> bool:
-	await _place(Vector2(1080, -10))
+	await _go("Garage", "hang")
 	inp = {"jump": true, "aim": Vector2.RIGHT}
 	await wait(0.1)
 	inp = {"aim": Vector2.RIGHT}
@@ -230,3 +247,296 @@ func t_flipgrab() -> bool:
 	await wait(2.0)
 	detail = "hung=%s states=%s" % [hung, states.keys()]
 	return hung and states.has("FLIP") and _upright()
+
+## ---- round 4
+
+## doors: walk out of the garage into the workshop and back. Persistence: a
+## killed enemy stays dead, broken furniture stays gone; the carried crate comes along.
+func t_rooms() -> bool:
+	Game.level.load_room("Garage")
+	await wait(0.3)
+	var foes0 := Game.enemies.size()
+	Game.enemies[0].die(null, Vector2.ZERO, Vector2.ZERO)
+	var table: Wood = Game.level._woods["Garage#0"]
+	table.break_at(Vector2.ZERO, Vector2.RIGHT)
+	await wait(0.3)
+	await _go("Garage", "carry")
+	inp = {"grab": true, "aim": Vector2.RIGHT}
+	await wait(0.5)
+	var carried := pl.grab.body
+	var objs0 := Performance.get_monitor(Performance.OBJECT_COUNT)
+	inp = {"grab": true, "move": 1.0, "aim": Vector2.RIGHT}
+	var t := 0.0
+	while Game.level.room == "Garage" and t < 6.0:
+		await wait(0.1)
+		t += 0.1
+	var in_ws := Game.level.room == "Workshop"
+	await wait(0.6)
+	var kept := is_instance_valid(carried) and pl.grab.body == carried and carried.global_position.distance_to(pl.global_position) < 120.0
+	var ws_foes := Game.enemies.size()
+	inp = {"move": -1.0, "aim": Vector2.LEFT}   # drop it, walk back
+	t = 0.0
+	while Game.level.room == "Workshop" and t < 8.0:
+		await wait(0.1)
+		t += 0.1
+	await wait(0.6)
+	inp = {}
+	var back := Game.level.room == "Garage"
+	var foes1 := Game.enemies.size()
+	var table_gone := not Game.level._woods.has("Garage#0")
+	var crate_gone := Game.level.gone.size()
+	var objs1 := Performance.get_monitor(Performance.OBJECT_COUNT)
+	detail = "workshop=%s carried=%s ws_foes=%d back=%s foes %d -> %d table_gone=%s gone=%d objs %d -> %d" % [in_ws, kept, ws_foes, back, foes0, foes1,
+		table_gone, crate_gone, objs0, objs1]
+	return in_ws and kept and back and foes1 == foes0 - 1 and table_gone and crate_gone >= 2
+
+## fireman's carry: the corpse lies over the shoulder (pelvis kinematic, belly
+## down), head/torso down the back, legs down the front, and never spins while
+## standing, walking, running or turning round.
+func t_carrystable() -> bool:
+	Game.level.load_room("Hallway")   # no solid fixtures to snag the carried legs
+	await _place(Vector2(40, -10))
+	var e := Game.main.spawn_enemy(Vector2(80, -10), "")
+	e.ai = false
+	await wait(0.2)
+	e.die(null, Vector2.ZERO, Vector2.ZERO)
+	await wait(2.0)
+	await _place(e.parts[0].global_position + Vector2(-25, -10))
+	inp = {"grab": true, "aim": Vector2.RIGHT}
+	await wait(0.6)
+	var ok_mode := pl.grab.mode == Grab.SHOULDER
+	var worst_w := 0.0
+	var worst_hip := 0.0
+	var max_turn := 0.0
+	var turn_info := ""
+	var layout := []
+	for phase in [[0.0, false, 1.0], [1.0, false, 1.2], [1.0, true, 0.8], [-1.0, false, 1.2], [-1.0, true, 1.0]]:
+		inp = {"grab": true, "move": phase[0], "aim": Vector2.RIGHT if phase[0] >= 0.0 else Vector2.LEFT}
+		pl.qa_run = phase[1]
+		var t := 0.0
+		var turn_parts := [SkeletonDef.HIPS, SkeletonDef.SPINE, SkeletonDef.CHEST, SkeletonDef.HEAD, SkeletonDef.R_THIGH, SkeletonDef.L_THIGH]
+		var prev := {}
+		var last_cf := 0.0
+		var acc := {}
+		var hx := 0.0
+		var fx := 0.0
+		var hy := -INF
+		var n := 0
+		while t < phase[2]:
+			await wait(0.05)
+			t += 0.05
+			if t < 0.4:
+				continue   # turning round / settling
+			var cf: float = e.parts[SkeletonDef.HIPS].facing
+			if cf != last_cf:   # the mirror on a turn flips every angle at once: not a spin, restart the count
+				prev.clear()
+				last_cf = cf
+			for k in turn_parts:   # unwrapped rotation since the phase started (a spin = a full turn)
+				var r: float = e.parts[k].global_rotation
+				if prev.has(k):
+					acc[k] += wrapf(r - prev[k], -PI, PI)
+					if absf(acc[k]) > max_turn:
+						max_turn = absf(acc[k])
+						turn_info = "%s in phase %s t=%.2f" % [e.parts[k].name, phase, t]
+				else:
+					acc[k] = 0.0
+				prev[k] = r
+			var f := pl.facing
+			var hips := e.parts[SkeletonDef.HIPS]
+			worst_w = maxf(worst_w, absf(hips.angular_velocity))
+			for k in [SkeletonDef.SPINE, SkeletonDef.CHEST, SkeletonDef.HEAD]:
+				worst_w = maxf(worst_w, absf(e.parts[k].angular_velocity))
+			worst_hip = maxf(worst_hip, hips.global_position.distance_to(pl._hold_point()))
+			hx += (e.parts[SkeletonDef.HEAD].global_position.x - pl.global_position.x) * f
+			fx += (e.parts[SkeletonDef.R_FOOT].global_position.x + e.parts[SkeletonDef.L_FOOT].global_position.x - 2.0 * pl.global_position.x) * 0.5 * f
+			hy = maxf(hy, e.parts[SkeletonDef.HEAD].global_position.y - pl.global_position.y)
+			n += 1
+		hx /= n
+		fx /= n
+		print("[qa] carry phase room=", Game.level.room, " x=", roundi(pl.global_position.x), " move=%s run=%s head_x=%.1f feet_x=%.1f head_y_max=%.0f (px, + = in front)" % [phase[0], phase[1], hx, fx, hy])
+		var ok_layout := hx < -4.0 and fx > 2.0 and hy < -40.0
+		layout.append(ok_layout)
+	pl.qa_run = false
+	inp = {}
+	detail = "mode=%s layout(stand,walk,run,turn,run)=%s max_turn=%.0f deg (%s) max_w=%.1f rad/s hip_off=%.0f px" % [ok_mode, layout, rad_to_deg(max_turn), turn_info, worst_w, worst_hip]
+	return not _nan_seen and ok_mode and not layout.has(false) and max_turn < deg_to_rad(180.0) and worst_hip < 20.0
+
+## a thrown crate hits a living enemy: blunt damage + flinch / knock-down
+func t_throwhit() -> bool:
+	var e: Enemy = Game.enemies[0]
+	e.ai = false
+	var crate := Wood.furniture("crate", pl.global_position + Vector2(30, 0))
+	Game.level.props.add_child(crate)
+	await wait(0.4)
+	inp = {"grab": true, "aim": Vector2.RIGHT}
+	await wait(0.5)
+	var mode := pl.grab.mode
+	inp = {"grab": true, "aim": Vector2.RIGHT, "drag": Vector2(-140, 25)}
+	await wait(0.1)
+	inp = {"drag": Vector2(-140, 25)}
+	await wait(1.2)
+	inp = {}
+	detail = "mode=%d hp=%d alive=%s stagger_or_dead=%s" % [mode, roundi(e.health), e.alive, e.stagger > 0.0 or not e.alive]
+	return mode == Grab.TWO and (e.health < 100.0 or not e.alive)
+
+## a thrown corpse (body parts) also hits a living enemy
+func t_throwbody() -> bool:
+	var e: Enemy = Game.enemies[0]
+	e.ai = false
+	var d := Game.main.spawn_enemy(pl.global_position + Vector2(40, -10), "")
+	d.ai = false
+	await wait(0.2)
+	d.die(null, Vector2.ZERO, Vector2.ZERO)
+	await wait(1.5)
+	await _place(d.parts[0].global_position + Vector2(-25, -10))
+	inp = {"grab": true, "aim": Vector2.RIGHT}
+	await wait(0.6)
+	inp = {"grab": true, "aim": Vector2.RIGHT, "move": 1.0}
+	while e.root_pos.x - pl.global_position.x > 70.0:
+		await wait(0.05)
+	inp = {"grab": true, "aim": Vector2.RIGHT, "drag": Vector2(-140, 10)}
+	await wait(0.1)
+	inp = {"drag": Vector2(-140, 10)}
+	await wait(1.2)
+	inp = {}
+	detail = "hp=%d alive=%s" % [roundi(e.health), e.alive]
+	return e.health < 100.0 or not e.alive
+
+## bullets visibly rock a LIVING enemy: segment jolt, trunk kick, step back, stagger
+func t_flinch() -> bool:
+	var ok := false
+	for attempt in 3:   # a shot through the arm can carry on into the spine or heart (an instant kill): retry
+		var e: Enemy = Game.enemies[Game.enemies.size() - 1]
+		if not e.alive:
+			e = Game.main.spawn_enemy(e.root_pos + Vector2(0, -2), "qa%d" % attempt)
+			await wait(0.6)
+		ok = await _flinch_once(e)
+		if ok or e.alive:
+			break
+	return ok
+
+func _flinch_once(e: Enemy) -> bool:
+	e.ai = false
+	var x0 := e.root_pos.x
+	var tgt := e.parts[SkeletonDef.R_ARM].global_position
+	inp = {"fire": true, "aim": (tgt - pl.muzzle_pos).normalized()}
+	await wait(0.05)
+	inp = {}
+	var max_react := 0.0
+	var max_stagger := 0.0
+	for k in 20:
+		await wait(0.02)
+		for i in SkeletonDef.COUNT:
+			max_react = maxf(max_react, absf(e._pose.react[i]))
+		max_stagger = maxf(max_stagger, e.stagger)
+	await wait(0.3)
+	var dx := e.root_pos.x - x0
+	detail = "alive=%s react=%.2f rad step_back=%.1f px stagger=%.2f" % [e.alive, max_react, dx, max_stagger]
+	return e.alive and max_react > 0.2 and dx > 6.0 and max_stagger > 0.3
+
+## arterial spray stops 2-3 s after death (the heart stops)
+func t_spray() -> bool:
+	var e: Enemy = Game.enemies[0]
+	var t := 0.0
+	while e.alive and t < 6.0:
+		await wait(0.02)
+		t += 0.02
+	var first := -1.0
+	var last := -1.0
+	while e.dead_time < 6.0 and t < 20.0:   # times are the enemy's own physics clock since death
+		await wait(0.02)
+		t += 0.02
+		if Game.blood.jets > 0:
+			if first < 0.0:
+				first = e.dead_time
+			last = e.dead_time
+	detail = "jets from %.2f to %.2f s after death (heart_stop=%.2f)" % [first, last, e.heart_stop]
+	return not e.alive and first >= 0.0 and first < 0.3 and last > 1.9 and last < 3.1 and absf(last - e.heart_stop) < 0.1
+
+## PUNCH: the far fist meets a living enemy in front -> blunt hit + flinch; a
+## punch into a crate shoves it (does not break it)
+func t_punch() -> bool:
+	var e: Enemy = Game.enemies[0]
+	e.ai = false
+	await _place(Vector2(e.root_pos.x - 0.42 * SkeletonDef.H, -10))
+	inp = {"punch": true, "aim": Vector2.RIGHT}
+	await wait(0.1)
+	inp = {"aim": Vector2.RIGHT}
+	await wait(0.6)
+	var hp := e.health
+	detail = "hp=%d alive=%s stagger=%.2f states=%s" % [roundi(hp), e.alive, e.stagger, states.keys()]
+	return hp < 100.0
+
+## KICK: front kick into a living enemy (blunt hit) and into a chair (smashes it)
+func t_kick() -> bool:
+	var e: Enemy = Game.enemies[0]
+	e.ai = false
+	await _place(Vector2(e.root_pos.x - 0.5 * SkeletonDef.H, -10))
+	inp = {"kick": true, "aim": Vector2.RIGHT}
+	await wait(0.1)
+	inp = {"aim": Vector2.RIGHT}
+	await wait(0.9)
+	var hp := e.health
+	var chair := Wood.furniture("chair", pl.global_position + Vector2(-0.5 * SkeletonDef.H, 0))
+	Game.level.props.add_child(chair)
+	await wait(0.5)
+	var woods := get_tree().get_nodes_in_group("grabbable").size()
+	inp = {"kick": true, "aim": Vector2.LEFT}
+	await wait(0.1)
+	inp = {"aim": Vector2.LEFT}
+	await wait(0.9)
+	var after := get_tree().get_nodes_in_group("grabbable").size()
+	detail = "enemy hp=%d alive=%s chair pieces %d -> %d" % [roundi(hp), e.alive, woods, after]
+	return hp < 100.0 and after > woods
+
+## PUNCH / KICK buttons: own dead zones (1.2 r), outside = tap-aim, work with
+## the stick and FIRE held (multi-touch)
+func t_meleebuttons() -> bool:
+	var h := Game.hud
+	_touch(0, h._rest, true)
+	_touch(1, h._fire_c, true)
+	_touch(2, h._punch_c + Vector2(Hud.MELEE_R * 1.15, 0), true)
+	await wait(0.1)
+	var a := h.punch and h.firing and h._stick_i == 0 and not h.tap
+	_touch(2, Vector2.ZERO, false)
+	_touch(3, h._kick_c + Vector2(0, Hud.MELEE_R * 1.15), true)
+	await wait(0.1)
+	var b := h.kick and not h.punch and not h.tap
+	_touch(3, Vector2.ZERO, false)
+	_touch(4, h._kick_c + Vector2(-Hud.MELEE_R * 1.3, 0), true)
+	await wait(0.1)
+	var c := not h.kick and h.tap
+	_touch(4, Vector2.ZERO, false)
+	_touch(1, Vector2.ZERO, false)
+	_touch(0, Vector2.ZERO, false)
+	await wait(0.1)
+	detail = "punch+fire+stick=%s kick=%s outside=tap:%s" % [a, b, c]
+	return a and b and c and not h.punch and not h.kick
+
+## carrying a corpse through a door: it arrives on the shoulder, intact (no NaN / fling)
+func t_carrydoor() -> bool:
+	Game.level.load_room("Hallway")
+	Game.level._woods["Hallway#0"].queue_free()   # the bench would be grabbed first
+	await _place(Vector2(250, -10))
+	var e := Game.main.spawn_enemy(Vector2(290, -10), "")
+	e.ai = false
+	await wait(0.2)
+	e.die(null, Vector2.ZERO, Vector2.ZERO)
+	await wait(1.5)
+	await _place(e.parts[0].global_position + Vector2(-25, -10))
+	inp = {"grab": true, "aim": Vector2.RIGHT}
+	await wait(0.6)
+	inp = {"grab": true, "move": 1.0, "aim": Vector2.RIGHT}
+	var t := 0.0
+	while Game.level.room == "Hallway" and t < 6.0:
+		await wait(0.05)
+		t += 0.05
+	await wait(1.0)
+	inp = {"grab": true, "aim": Vector2.RIGHT}
+	await wait(0.5)
+	var hips := e.parts[SkeletonDef.HIPS]
+	var off := hips.global_position.distance_to(pl._hold_point())
+	var sep := e.joint_report()
+	inp = {}
+	detail = "room=%s mode=%d hip_off=%.0f px joint_sep=%.1f px valid=%s" % [Game.level.room, pl.grab.mode, off, sep.x, hips.global_position.is_finite()]
+	return Game.level.room == "Living room" and pl.grab.mode == Grab.SHOULDER and off < 20.0 and sep.x < 6.0

@@ -34,7 +34,7 @@ static func arg(name: String) -> String:
 			tokens.append_array(str(JavaScriptBridge.eval("window.location.search", true)).trim_prefix("?").split("&"))
 		for t in tokens:
 			var kv := t.trim_prefix("--").split("=")
-			_args[kv[0]] = kv[1] if kv.size() > 1 else "1"
+			_args[kv[0]] = kv[1].uri_decode() if kv.size() > 1 else "1"
 	return _args.get(name, "")
 
 ## Random outcome with probability p; QA can force it with ?name=1 / ?name=0.

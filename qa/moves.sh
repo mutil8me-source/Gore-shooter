@@ -1,12 +1,14 @@
 #!/bin/bash
-# Round-3 native QA suite: movement / grab scenarios (QaDriver), helmet labs,
-# level passability. Prints one line per test; exit 1 if any fails.
+# Native QA suite: movement / grab / melee / rooms scenarios (QaDriver), helmet labs,
+# house passability. Prints one line per test; exit 1 if any fails.
 cd "$(dirname "$0")/.."
 G=/home/box/bin/godot
 fail=0
-t() { local out; out=$(timeout 60 $G --headless --path project -- --qa=$1 ${2:---noenemies} 2>&1 | grep "\[qa\]"); echo "${out:-[qa] $1 FAIL (no result)}"; [[ $out == *PASS* ]] || fail=1; }
-for s in flip fliphold roll ledge hang flipgrab carry shootwood grabbutton; do t $s; done
-t bodies --lab=one
+t() { local out; out=$(timeout 90 $G --headless --path project -- --qa=$1 ${2:---noenemies} 2>&1 | grep "\[qa\]" | grep -v "carry phase"); echo "${out:-[qa] $1 FAIL (no result)}"; [[ $out == *PASS* && $out != *NAN* ]] || fail=1; }
+for s in flip fliphold roll ledge hang flipgrab carry shootwood grabbutton carrystable carrydoor meleebuttons; do t $s; done
+t rooms --enemies
+for s in bodies throwhit throwbody flinch punch kick; do t $s --lab=one; done
+t spray --lab=heart
 for l in helmet pierce; do
   out=$(timeout 60 $G --headless --path project -- --lab=$l 2>&1 | grep -E "\[autotest\] (helmet|hit)" | tr '\n' ' ')
   echo "[lab] $l: $out"

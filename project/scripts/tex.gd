@@ -1,7 +1,9 @@
 class_name Tex
 extends RefCounted
 ## Procedural tiling surface textures, generated once at start-up (nothing is
-## added to the download): brick, rusty corrugated metal, concrete, steel beam.
+## added to the download): brick, rusty corrugated metal, concrete, steel beam,
+## ceramic tile, plaster, floorboards, wood panelling, striped wallpaper. Light,
+## near-neutral albedo: rooms tint them (draw modulate).
 
 static var _cache := {}
 
@@ -57,4 +59,26 @@ static func _texel(kind: String, x: int, y: int, nv: float, f: float) -> Color:
 			if (x % 16 == 8) and (y % 16 == 4 or y % 16 == 12):
 				c = c.lightened(0.35)
 			return c
+		"tile":    # 16 px glazed tiles, 1 px grout
+			if x % 16 == 0 or y % 16 == 0:
+				return Color(0.55, 0.55, 0.53)
+			return Color(0.9, 0.9, 0.88) * (0.97 + nv * 0.05 + f * 0.03)
+		"plaster":
+			return Color(0.82, 0.8, 0.76) * (0.96 + nv * 0.06 + f * 0.04)
+		"planks":  # floorboards: 8 px boards, staggered butt joints, grain streaks
+			var row := y / 8
+			var c := Color(0.55, 0.38, 0.22) * (0.9 + 0.1 * sin(row * 5.3) + nv * 0.15 + sin(y * 2.1 + nv * 6.0) * 0.04)
+			if y % 8 == 0 or (x + row * 23) % 64 == 0:
+				c *= 0.7
+			return c
+		"panel":   # vertical tongue-and-groove panelling
+			var c := Color(0.5, 0.33, 0.2) * (0.92 + nv * 0.12 + sin(x * 1.7 + nv * 5.0) * 0.04)
+			if x % 16 == 0:
+				c *= 0.65
+			return c
+		"paper":   # striped wallpaper with a faint dotted motif
+			var c := Color(0.85, 0.82, 0.74) if (x / 8) % 2 == 0 else Color(0.78, 0.75, 0.68)
+			if x % 16 == 12 and y % 16 == 8:
+				c = c.darkened(0.25)
+			return c * (0.97 + nv * 0.05)
 	return Color(0.5, 0.5, 0.5) * (1.0 + nv * 0.2)

@@ -26,33 +26,50 @@ func connected(p: BodyPart) -> Array[BodyPart]:
 		i += 1
 	return out
 
-## Blunt impact from a thrown body (momentum j in kg px/s): flinch, hurt, or
-## knock the enemy down when it is big (a thrown body, a crate).
-func blunt(part: BodyPart, point: Vector2, j: Vector2) -> void:
+## Blunt impact (thrown object, punch, kick): momentum j in kg px/s from a
+## striker of mass m kg. Hurts by momentum, flinches or knocks the enemy down
+## (ragdoll) when it is big; a heavy / fast impact (kinetic energy p^2 / 2m)
+## splits the skin (bleeding wound) and can break a limb bone.
+func blunt(part: BodyPart, point: Vector2, j: Vector2, m := 10.0) -> void:
 	if not alive:
 		return
 	var p := j.length() / S.PPM   # kg m/s
 	if p < 3.0:
 		return
+	var e := p * p / (2.0 * maxf(m, 0.5))   # J
 	health -= p * BLUNT_DMG
-	if OS.is_debug_build() and Game.main._status:
-		print("[event] blunt hit ", part.name, " p=", snappedf(p, 0.1), " kg m/s hp=", roundi(health))
+	if OS.is_debug_build() and (Game.main._status or Game.arg("qa") != ""):
+		print("[event] blunt hit ", part.name, " p=", snappedf(p, 0.1), " kg m/s E=", roundi(e), " J hp=", roundi(health))
+	var dir := j.normalized()
+	if e > WOUND_E:   # laceration over the impact
+		Game.blood.spray(point, -dir.rotated(randf_range(-0.6, 0.6)), 0.5, 6)
+		Game.blood.add_bleeder(part, point, (point - part.global_position).normalized(), 5.0, 3.0)
+	if e > FRACTURE_E and S.is_limb(part.idx) and part.kind in Anatomy.SPLITTABLE and Game.roll("blunt_break", 0.5):
+		_fracture.call_deferred(part, clampf(part.axial(part.seg_local(point)), part.lo + 3.0, part.hi - 3.0), false, dir)
 	if health <= 0.0 or p > KNOCKDOWN_P:
 		die(part, point, j)
 	else:
-		_flinch(part, point, j)
+		_flinch(part, point, j * BLUNT_FLINCH)
 
 ## Living hit reaction. The real momentum of a 4 g bullet barely moves a limb
 ## (~1 rad/s on the chest, ~0.02 m/s on the whole body); the visible flinch is the
 ## neuromuscular startle/balance response, modelled as damped angular springs per
-## segment kicked by the real angular impulse (scaled by REACT_GAIN on the trunk
-## and head; limbs get the real value).
+## segment kicked by the real angular impulse r x J (the base), then AMPLIFIED for
+## readability (documented, deliberate): limbs get at least REACT_MIN rad/s at the
+## hit segment, the trunk + head jolt away from the shot by TRUNK_KICK, and the
+## body steps back STEP_BACK and staggers (slowed) for STAGGER s.
 const REACT_GAIN := 4.0
-const REACT_K := 120.0               # 1/s^2 spring stiffness
-const REACT_C := 14.0                # 1/s damping
-const REACT_MAX := 0.8               # rad
-const REACT_W_MAX := 8.0             # rad/s
-const STEP_BACK := 0.6 * S.PPM       # reflexive step away from the hit (px/s)
+const REACT_K := 70.0                # 1/s^2 spring stiffness (slower, bigger jolt)
+const REACT_C := 10.0                # 1/s damping
+const REACT_MAX := 0.9               # rad
+const REACT_W_MAX := 9.0             # rad/s
+const REACT_MIN := 3.5               # rad/s minimum kick on the hit segment
+const TRUNK_KICK := 2.4              # rad/s trunk + head thrown back from the shot
+const STEP_BACK := 1.5 * S.PPM       # reflexive step away from the hit (px/s)
+const STAGGER := 0.55                # s slowed after a hit
+const WOUND_E := 150.0               # J blunt impact that splits the skin
+const FRACTURE_E := 185.0            # J blunt impact that can break a limb bone
+const BLUNT_FLINCH := 0.05           # blunt momentum -> reaction scale (blows are ~1000x a bullet)
 ## On a lethal hit the body loses postural tone while the upper body keeps moving
 ## away from the shot; this documented shove (m/s on the trunk + head) adds the
 ## "falls back a bit" on top of the real bullet momentum.
@@ -90,6 +107,8 @@ var stagger := 0.0
 var kb := 0.0
 var vy := 0.0
 var dead_time := 0.0
+var heart_stop := randf_range(2.0, 3.0)   # s after death the heart keeps beating (arterial jets)
+var spawn_id := ""                # Level persistence id ("Room#k")
 var heart_t := 0.0               # >0: heart torn, seconds until collapse
 var helmet := false
 var asleep := false
@@ -163,10 +182,14 @@ func _physics_process(delta: float) -> void:
 				die(null, Vector2.ZERO, Vector2.ZERO)
 	else:
 		dead_time += delta
+		for p in parts:   # safety net: a jointed ragdoll must never run away (a solver blow-up ends in NaN)
+			if is_instance_valid(p) and not p.freeze:
+				p.angular_velocity = clampf(p.angular_velocity, -RAGDOLL_W_MAX, RAGDOLL_W_MAX)
+				p.linear_velocity = p.linear_velocity.limit_length(RAGDOLL_V_MAX)
 	_enforce_limits()
 
 func heart_beating() -> bool:
-	return alive or dead_time < 4.0
+	return alive or dead_time < heart_stop
 
 func _think(delta: float) -> void:
 	var space := get_world_2d().direct_space_state
@@ -182,8 +205,8 @@ func _think(delta: float) -> void:
 	var speed := lerpf(amp * WALK_SPEED, target_speed, clampf(delta * 4.0, 0.0, 1.0)) * (0.3 if stagger > 0.0 else 1.0)
 	amp = speed / WALK_SPEED
 	var dx := facing * speed * delta + kb * delta
-	kb = move_toward(kb, 0.0, 400.0 * delta)
-	stagger = move_toward(stagger, 0.0, delta * 1.2)
+	kb = move_toward(kb, 0.0, 300.0 * delta)
+	stagger = move_toward(stagger, 0.0, delta)
 	if kb != 0.0 and _cast(space, Vector2(0, -40), Vector2(signf(kb) * 28.0, -40)):
 		kb = 0.0
 	root_pos.x += dx
@@ -246,6 +269,21 @@ func _set_facing(f: float) -> void:
 		_apply_pose(0.0)
 		for j in joints:
 			_pin(j)
+
+## Mirrors a corpse (all loose parts) about the vertical line x: the fireman's
+## carry turns it to face the carrier's back. Pins are rebuilt (their anchors are fixed).
+func mirror_corpse(x: float) -> void:
+	facing = -facing
+	for p in _all_parts():
+		if not is_instance_valid(p) or p.driven:
+			continue
+		var t := p.global_transform
+		p.set_facing(facing)
+		p.global_transform = Transform2D(-t.get_rotation(), Vector2(2.0 * x - t.origin.x, t.origin.y))
+		p.linear_velocity.x = -p.linear_velocity.x
+		p.angular_velocity = -p.angular_velocity
+	for j in joints:
+		_pin(j)
 
 func _all_parts() -> Array[BodyPart]:
 	var all := parts.duplicate()
@@ -331,12 +369,22 @@ func _flinch(part: BodyPart, point: Vector2, j: Vector2) -> void:
 	var r := point - part.seg_global(Vector2.ZERO)
 	var len := maxf(8.0, float(S.SEG[i][4]) * S.H)
 	var gain := 1.0 if S.is_limb(i) else REACT_GAIN   # limbs: real angular impulse; trunk/head: + startle flinch
-	var dw := clampf(r.cross(j) / (S.mass(i) * len * len / 3.0) * gain, -REACT_W_MAX, REACT_W_MAX) * facing   # world -> rig sense
+	var real := r.cross(j) / (S.mass(i) * len * len / 3.0) * gain * facing   # world -> rig sense
+	# trunk + head thrown away from the shot (rig sense: + = backwards when hit from the front)
+	var back := -signf(j.x) * facing * TRUNK_KICK
+	# limbs turn the real way (r x J); a trunk/head hit always reads as a recoil away from the
+	# shot, so a hit above or below the centre can't cancel the startle kick
+	var sense := signf(real if real != 0.0 else 1.0) if S.is_limb(i) else signf(back if back != 0.0 else 1.0)
+	var dw := sense * clampf(maxf(absf(real), REACT_MIN), 0.0, REACT_W_MAX)
 	_react_w[i] += dw
 	if i > 0:
 		_react_w[S.PARENT[i]] += dw * 0.3   # the joint passes some of it to the parent
+	for k in [S.SPINE, S.CHEST, S.HEAD]:
+		_react_w[k] += back * (0.5 if k == S.SPINE else 1.0)
 	kb += signf(j.x) * STEP_BACK
-	stagger = 0.35
+	stagger = STAGGER
+	if OS.is_debug_build() and Game.arg("qa") != "":
+		print("[event] flinch ", part.name, " dw=", snappedf(dw, 0.01), " kb=", roundi(kb))
 
 func die(hit_part: BodyPart, point: Vector2, j: Vector2) -> void:
 	if not alive:
@@ -382,10 +430,19 @@ func _joint(a: BodyPart, b: BodyPart, la: Vector2, lo: float, hi: float, hinge: 
 	return j
 
 func _pin(j: Joint) -> void:
-	if j.pin:
+	if j.pin:   # out of the physics space now (a queued pin would act one more step with stale anchors)
+		if j.pin.is_inside_tree():
+			j.pin.get_parent().remove_child(j.pin)
 		j.pin.queue_free()
 	j.prev = j.b.global_rotation - j.a.global_rotation
 	j.rel = wrapf(j.prev, -PI, PI)
+	# an arm swung right round sits at +-180 deg: take the turn that is inside its range
+	var lo := j.lo if facing > 0.0 or j.hinge else -j.hi
+	var hi := j.hi if facing > 0.0 or j.hinge else -j.lo
+	if j.rel > hi and j.rel - TAU >= lo - 0.3:
+		j.rel -= TAU
+	elif j.rel < lo and j.rel + TAU <= hi + 0.3:
+		j.rel += TAU
 	j.pin = PinJoint2D.new()
 	j.pin.global_position = j.a.seg_global(j.la)
 	j.pin.disable_collision = true
@@ -478,6 +535,10 @@ func remove_piece(p: BodyPart) -> void:
 			tip[i] = parts[i]
 	p.queue_free()
 
+const RAGDOLL_W_MAX := 40.0   # rad/s
+const RAGDOLL_V_MAX := 2500.0  # px/s (36 m/s: far above anything a body reaches here)
+const LIMIT_W := 12.0   # rad/s: fastest a joint limit pushes back (stiffer = unstable on the web's float32)
+
 func _enforce_limits() -> void:
 	for j in joints:
 		var a := j.a
@@ -495,10 +556,10 @@ func _enforce_limits() -> void:
 		var err := 0.0
 		if j.rel > hi:
 			err = j.rel - hi
-			target = minf(target, -err * 14.0)
+			target = minf(target, maxf(-err * 14.0, -LIMIT_W))
 		elif j.rel < lo:
 			err = j.rel - lo
-			target = maxf(target, -err * 14.0)
+			target = maxf(target, minf(-err * 14.0, LIMIT_W))
 		var dw := target - relw
 		if absf(dw) > 0.0001:
 			# spin both bodies about the joint (not their centres of mass) so the pin is not fought
@@ -508,13 +569,15 @@ func _enforce_limits() -> void:
 			if not a.freeze:
 				_spin(a, wb - dw, anchor)
 		# position-level projection for large violations: rotate the child about its joint back towards range
+		# (capped per step: a big jump would tear the child's own pins and the chain can blow up)
 		if absf(err) > 0.15:
 			var lb := _anchor_b(j)
 			var pa := b.seg_global(lb)
-			b.global_rotation -= err * 0.3
+			var c := clampf(err * 0.3, -0.06, 0.06)
+			b.global_rotation -= c
 			b.global_position += pa - b.seg_global(lb)
-			j.rel -= err * 0.3
-			j.prev -= err * 0.3
+			j.rel -= c
+			j.prev -= c
 
 ## Adds angular velocity dw to body b about world point p (keeps p's velocity).
 static func _spin(b: RigidBody2D, dw: float, p: Vector2) -> void:

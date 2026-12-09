@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Level passability check (round 3): no impassable obstacles.
-Reads the level geometry dumped by the game (`--dumplevel`), builds the walkable
+"""House passability check (round 4): no impassable obstacles in any room.
+Reads every room dumped by the game (`--dumplevel`), builds the walkable
 surfaces (rect tops with >= player-height headroom) and links them with the
-player's moves: walk off an edge and fall, jump a gap, or jump + ledge-grab up
-to CLIMB_MAX px. Every surface (roofs excluded) must be reachable from the spawn
-AND the spawn reachable back from it (no one-way traps)."""
+player's moves: walk off an edge and fall, jump a gap, jump + ledge-grab up to
+CLIMB_MAX px, and walk up / down stair flights (ramps, both ways). In every room
+each surface must be reachable from a door AND that door reachable back from it
+(no one-way traps), and every door must reach every other door of the room, so
+the whole chain of rooms is connected through its doors."""
 import json, subprocess, sys
 from collections import deque
 
@@ -24,10 +26,10 @@ def solid(rects, x0, x1, y0, y1):
     return any(rx < x1 and rx + rw > x0 and ry < y1 and ry + rh > y0 for rx, ry, rw, rh, _ in rects)
 
 def surfaces(d):
-    rects, roofs = d['rects'], [tuple(r) for r in d['roofs']]
+    rects = d['rects']
     surf = []
     for rx, ry, rw, rh, k in rects:
-        if (rx, ry, rw, rh) in roofs:
+        if k == 'ceiling':
             continue
         segs = [(rx, rx + rw)]
         for ox, oy, ow, oh, _ in rects:   # cut where something sits within PH above the top
@@ -37,7 +39,7 @@ def surfaces(d):
     return surf
 
 def graph(d, surf):
-    rects, C = d['rects'], d['climb']
+    rects, C = d['rects'], CLIMB
     def below(x, y):   # first surface under (x, y)
         best = None
         for i, (sy, a, b) in enumerate(surf):
@@ -71,6 +73,13 @@ def graph(d, surf):
                     break
     return E
 
+
+def on(surf, x, y):
+    for i, (sy, a, b) in enumerate(surf):
+        if a - 1 <= x <= b + 1 and abs(sy - y) < 3:
+            return i
+    return None
+
 def reach(E, s, rev=False):
     if rev:
         R_ = {i: set() for i in E}
@@ -86,20 +95,38 @@ def reach(E, s, rev=False):
     return seen
 
 def main():
-    d = load()
-    surf = surfaces(d)
-    E = graph(d, surf)
-    sx, sy = d['spawn']
-    start = min(range(len(surf)), key=lambda i: (surf[i][1] - 1 > sx or sx > surf[i][2] + 1, abs(surf[i][0] - sy - 10)))
-    fwd, back = reach(E, start), reach(E, start, True)
-    bad = [s for i, s in enumerate(surf) if i not in fwd or i not in back]
-    walk = sum(b - a for _, a, b in surf)
-    bx, by, bw, bh = d['bounds']
-    print('surfaces %d, walkable %.0f px (%.0f m), bounds %.0fx%.0f px, enemies %d, furniture %d' %
-          (len(surf), walk, walk / 70, bw, bh, d['enemies'], d['furniture']))
-    for s in bad:
-        print('  UNREACHABLE/ONE-WAY surface y=%.0f x=%.0f..%.0f (fwd=%s back=%s)' % (s[0], s[1], s[2], surf.index(s) in fwd, surf.index(s) in back))
-    print('PASS: every surface reachable both ways' if not bad else 'FAIL: %d surfaces' % len(bad))
-    sys.exit(1 if bad else 0)
+    global CLIMB
+    dump = load()
+    CLIMB = dump['climb']
+    fails, walk, area, foes, furn = 0, 0.0, 0.0, 0, 0
+    for d in dump['rooms']:
+        surf = surfaces(d)
+        E = graph(d, surf)
+        for x0, y0, x1, y1 in d['ramps']:   # stair flight: both ends linked, both ways
+            i, j = on(surf, x0, y0), on(surf, x1, y1)
+            if i is None or j is None:
+                print('  %s: stair end not on a surface' % d['name']); fails += 1; continue
+            E[i].add(j); E[j].add(i)
+            walk += ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5
+        doors = [on(surf, x, y) for _, x, y in d['doors']]
+        if None in doors:
+            print('  %s: door not on a surface' % d['name']); fails += 1; continue
+        fwd, back = reach(E, doors[0]), reach(E, doors[0], True)
+        bad = [s for i, s in enumerate(surf) if i not in fwd or i not in back]
+        bad_doors = [k for k in doors if k not in fwd or k not in back]
+        bad_foes = [f for f in d['foes'] if on(surf, f[0], f[1]) not in fwd]
+        walk += sum(max(0.0, min(b, d['w'] * 70) - max(a, 0.0)) for _, a, b in surf)
+        area += d['w'] * d['h']
+        foes += len(d['foes']); furn += d['furniture']
+        status = 'ok' if not (bad or bad_doors or bad_foes) else 'FAIL'
+        print('%-16s %5.1f x %.1f m  surfaces %2d  doors %d  foes %d  furniture %d  %s' % (d['name'], d['w'], d['h'], len(surf), len(doors), len(d['foes']), d['furniture'], status))
+        for s_ in bad:
+            print('  UNREACHABLE/ONE-WAY surface y=%.0f x=%.0f..%.0f' % s_)
+        if bad_doors or bad_foes:
+            print('  doors/foes unreachable:', bad_doors, bad_foes)
+        fails += status != 'ok'
+    print('rooms %d, floor area %.0f m2, walkable %.0f m, enemies %d, furniture %d' % (len(dump['rooms']), area, walk / 70, foes, furn))
+    print('PASS: every surface reachable both ways from the doors, all rooms linked' if not fails else 'FAIL: %d rooms' % fails)
+    sys.exit(1 if fails else 0)
 
 main()
