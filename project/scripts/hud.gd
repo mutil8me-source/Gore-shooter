@@ -3,7 +3,9 @@ extends CanvasLayer
 ## Touch HUD (fully multi-touch, every finger tracked by its touch index):
 ##  * left stick (floating, bottom-left zone): x walks, direction aims 360 deg;
 ##    double-tap and hold the second tap to run;
-##  * FIRE and JUMP buttons on the far right (each with a tap-aim dead zone);
+##  * FIRE and JUMP buttons on the far right, GRAB above JUMP (each with its own
+##    tap-aim dead zone). GRAB: hold = carry / hang / climb, let go = drop;
+##    drag the GRAB finger and let go = throw OPPOSITE to the drag (slingshot);
 ##  * any other touch is tap-to-aim: aims at the finger and fires while held,
 ##    the aim follows the finger as it drags (overrides the stick aim);
 ##  * restart / FX / fullscreen buttons, FPS counter.
@@ -13,6 +15,7 @@ const STICK_R := 85.0
 const ZONE_R := 190.0             # stick touch zone around the rest position
 const FIRE_R := 76.0
 const JUMP_R := 64.0
+const GRAB_R := 56.0
 const DEAD := 1.2                 # button dead zone = radius * DEAD
 const DOUBLE_TAP := 0.3           # s
 const FONT_COL := Color(1, 1, 1, 0.9)
@@ -24,11 +27,15 @@ var tap := false                  # a tap-aim finger is down
 var tap_pos := Vector2.ZERO       # its screen position
 var firing := false
 var jump := false
+var grab := false
+var grab_drag := Vector2.ZERO     # GRAB finger offset from where it pressed (screen px)
 var mouse_active := false
 
 var _stick_i := -1
 var _fire_i := -1
 var _jump_i := -1
+var _grab_i := -1
+var _grab_o := Vector2.ZERO
 var _tap_i := -1
 var _origin := Vector2.ZERO
 var _pos := Vector2.ZERO
@@ -40,6 +47,7 @@ var _size := Vector2.ZERO
 var _rest := Vector2.ZERO
 var _fire_c := Vector2.ZERO
 var _jump_c := Vector2.ZERO
+var _grab_c := Vector2.ZERO
 var _btn: Array[Rect2] = []
 var _overlay := Control.new()
 var _msg_t := 8.0
@@ -65,6 +73,7 @@ func _layout() -> void:
 	_rest = Vector2(185.0, s.y - 190.0)
 	_jump_c = Vector2(s.x - 110.0, s.y - 150.0)
 	_fire_c = Vector2(s.x - 295.0, s.y - 150.0)
+	_grab_c = Vector2(s.x - 110.0, s.y - 330.0)
 	_btn[0] = Rect2(16, 14, 150, 50)
 	_btn[1] = Rect2(176, 14, 130, 50)
 	_btn[2] = Rect2(s.x - 146, 14, 130, 50)
@@ -117,6 +126,10 @@ func _touch_down(idx: int, p: Vector2) -> void:
 		_fire_i = idx
 	elif p.distance_to(_jump_c) < JUMP_R * DEAD:
 		_jump_i = idx
+	elif p.distance_to(_grab_c) < GRAB_R * DEAD:
+		_grab_i = idx
+		_grab_o = p
+		grab_drag = Vector2.ZERO
 	elif p.distance_to(_rest) < ZONE_R and _stick_i == -1:
 		_stick_i = idx
 		_origin = p
@@ -132,6 +145,8 @@ func _touch_move(idx: int, p: Vector2) -> void:
 		_pos = p
 	elif idx == _tap_i:
 		tap_pos = p
+	elif idx == _grab_i:
+		grab_drag = p - _grab_o
 
 func _touch_up(idx: int) -> void:
 	if idx == _stick_i:
@@ -143,6 +158,8 @@ func _touch_up(idx: int) -> void:
 		_fire_i = -1
 	elif idx == _jump_i:
 		_jump_i = -1
+	elif idx == _grab_i:
+		_grab_i = -1
 	elif idx == _tap_i:
 		_tap_i = -1
 
@@ -153,6 +170,7 @@ func _process(delta: float) -> void:
 	tap = _tap_i != -1 and not mouse_active
 	firing = (tap or _fire_i != -1) and not mouse_active
 	jump = _jump_i != -1
+	grab = _grab_i != -1
 	_msg_t -= delta
 	_fps_t += delta
 	if _fps_t > 0.5:
@@ -190,6 +208,19 @@ func _on_draw() -> void:
 	c.draw_line(_jump_c - Vector2(0, 22), _jump_c + Vector2(-14, -8), Color(1, 1, 1, 0.85), 3.0)
 	c.draw_line(_jump_c - Vector2(0, 22), _jump_c + Vector2(14, -8), Color(1, 1, 1, 0.85), 3.0)
 	c.draw_string(font, _jump_c + Vector2(-JUMP_R, JUMP_R + 20), "JUMP", HORIZONTAL_ALIGNMENT_CENTER, JUMP_R * 2, 18, Color(0.8, 0.9, 1, 0.8))
+	var gc := Color(0.3, 0.85, 0.45)
+	c.draw_circle(_grab_c, GRAB_R, Color(gc, 0.5 if grab else 0.25))
+	c.draw_arc(_grab_c, GRAB_R, 0, TAU, 40, Color(gc.lightened(0.4), 0.9), 3.0)
+	for k in 4:   # open hand
+		c.draw_line(_grab_c + Vector2(-15 + 10 * k, 4), _grab_c + Vector2(-15 + 10 * k, -18 + absf(k - 1.5) * 3.0), Color(1, 1, 1, 0.85), 4.0)
+	c.draw_line(_grab_c + Vector2(-18, 16), _grab_c + Vector2(15, 16), Color(1, 1, 1, 0.85), 8.0)
+	c.draw_string(font, _grab_c + Vector2(-GRAB_R, -GRAB_R - 8), "GRAB", HORIZONTAL_ALIGNMENT_CENTER, GRAB_R * 2, 18, Color(0.8, 1, 0.85, 0.8))
+	if grab and grab_drag.length() > 30.0:   # slingshot: band to the finger, arrow = throw direction
+		var f := _grab_c + grab_drag
+		c.draw_line(_grab_c, f, Color(1, 1, 1, 0.6), 2.0)
+		var th := -grab_drag.normalized() * minf(grab_drag.length(), 140.0)
+		c.draw_line(_grab_c, _grab_c + th, Color(1, 0.9, 0.3, 0.9), 4.0)
+		c.draw_circle(_grab_c + th, 7, Color(1, 0.9, 0.3, 0.9))
 	if tap:   # tap-aim marker
 		c.draw_arc(tap_pos, 26, 0, TAU, 24, Color(1, 0.4, 0.3, 0.8), 2.0)
 		c.draw_circle(tap_pos, 3, Color(1, 0.4, 0.3, 0.9))
@@ -202,5 +233,5 @@ func _on_draw() -> void:
 		c.draw_string(font, Vector2(r.position.x, r.get_center().y + 7), label, HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 18, FONT_COL)
 	c.draw_string(font, Vector2(0, 40), _fps_str, HORIZONTAL_ALIGNMENT_CENTER, s.x, 20, Color(1, 1, 1, 0.85))
 	if _msg_t > 0.0:
-		c.draw_string(font, Vector2(0, 90), "Stick: walk + aim (double-tap & hold = run)   Tap screen: aim + fire   FIRE / JUMP buttons",
+		c.draw_string(font, Vector2(0, 90), "Stick: walk + aim (double-tap & hold = run)   Tap: aim + fire   JUMP in the air: flip   GRAB: hold = carry/climb/hang, drag + let go = throw",
 			HORIZONTAL_ALIGNMENT_CENTER, s.x, 18, Color(1, 1, 1, 0.8 * clampf(_msg_t, 0.0, 1.0)))

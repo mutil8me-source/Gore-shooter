@@ -15,11 +15,29 @@ extends RigidBody2D
 ## deflects it and fractures (25% shatter), organs behind intact bone are only
 ## reached once that bone gives way. Wounds are precomputed polygons (entry/exit
 ## holes, or a torn channel) clipped to the silhouette, drawn only on change.
+## Inner layers are lazy: an undamaged part owns no damage data at all (dmg is
+## null); the first wound creates it. Bones/organs are shared per-kind tables.
+## A helmet (Armor) is checked before the head itself is traced.
+
+## Everything that only exists once the part is opened up.
+class Damage:
+	var organs := 0                                # bitmask of Anatomy organs torn
+	var breaks := PackedVector3Array()             # fractures: x, y (segment px), radius
+	var channels: Array[PackedVector2Array] = []   # torn channels [a, b] (for amputation)
+	var raw: Array = []                            # wound draw list [poly, colour] before clipping
+	var decor: Array = []                          # clipped draw list
+	func copy() -> Damage:
+		var d := Damage.new()
+		d.organs = organs
+		d.breaks = breaks.duplicate()
+		d.channels = channels.duplicate()
+		d.raw = raw.duplicate()
+		return d
 
 const PPM := SkeletonDef.PPM
 const STOP_V := 120.0           # m/s: below this the bullet lodges in tissue
 const SHATTER_P := 0.25
-const CHANNEL_P := 0.5          # torn channel vs through-and-through holes
+const CHANNEL_P := 0.35         # torn channel; 65% of exiting bullets go through-and-through
 const SOAK := Color(0.3, 0.0, 0.02, 0.55)   # blood soaking the clothes / skin around a wound
 
 var idx := 0
@@ -35,13 +53,9 @@ var cut_lo := false             # amputation / fracture faces at lo / hi
 var cut_hi := false
 var driven := true              # posed by the enemy animation (kinematic)
 var attached := true            # still connected to the torso of its owner
-var organs_hit := 0             # bitmask of Anatomy organs torn
-var breaks := PackedVector3Array()   # fractures: x, y (facing-right local px), radius
-var channels: Array[PackedVector2Array] = []   # torn channels [a, b] (for amputation)
+var dmg: Damage = null           # inner layers; null until first damaged
 var shift := Vector2.ZERO       # body origin (centroid) in segment coordinates
 var _shape := PackedVector2Array()   # clipped silhouette, facing right
-var _raw: Array = []            # wound draw list [poly, colour] before clipping
-var _decor: Array = []          # clipped draw list
 var _cs := CollisionShape2D.new()
 var _occ := LightOccluder2D.new()
 
@@ -93,14 +107,15 @@ func set_facing(f: float) -> void:
 ## Recomputes silhouette, proportional mass and the clipped wound list.
 func _refresh() -> void:
 	_shape = BodyDraw.clipped(kind, lo, hi, axis)
-	shift = _centroid(_shape)
+	shift = BodyDraw.centroid(_shape)
 	mass = SkeletonDef.mass(idx) * BodyDraw.area(_shape) / BodyDraw.area(BodyDraw.outline(kind))
-	_decor.clear()
-	for w in _raw:
-		for p in Geometry2D.intersect_polygons(w[0], _shape):
-			_decor.append([p, w[1]])
-	if cut_lo or cut_hi:
-		_add_stumps()
+	if dmg:
+		dmg.decor.clear()
+		for w in dmg.raw:
+			for p in Geometry2D.intersect_polygons(w[0], _shape):
+				dmg.decor.append([p, w[1]])
+		if cut_lo or cut_hi:
+			_add_stumps()
 	_apply_shapes()
 	queue_redraw()
 
@@ -115,22 +130,15 @@ func _apply_shapes() -> void:
 	_cs.shape = shp
 	_occ.occluder = Game.make_occluder(pts)
 
-static func _centroid(p: PackedVector2Array) -> Vector2:
-	var c := Vector2.ZERO
-	var a := 0.0
-	for i in p.size():
-		var q := p[(i + 1) % p.size()]
-		var k := p[i].cross(q)
-		a += k
-		c += (p[i] + q) * k
-	return c / (3.0 * a) if absf(a) > 0.001 else p[0]
-
 func _draw() -> void:
 	draw_set_transform(-shift * Vector2(facing, 1.0), 0.0, Vector2(facing, 1.0))
 	var sh := Color(shade, shade, shade)
 	BodyDraw.draw_body(self, kind, _shape, palette, sh)
-	for d in _decor:
-		draw_colored_polygon(d[0], d[1] * sh)
+	if kind == "head" and enemy and enemy.helmet:
+		Armor.draw_on_head(self, sh)
+	if dmg:
+		for d in dmg.decor:
+			draw_colored_polygon(d[0], d[1] * sh)
 
 ## Bullet impact. vel in px/s (world). Returns {exit, vel, stopped, energy (J deposited),
 ## organs (bitmask), bones (Array of [local point, bone index]), shatter, spine, channel}.
@@ -138,6 +146,20 @@ func take_hit(point: Vector2, vel: Vector2) -> Dictionary:
 	var fl := Vector2(facing, 1.0)
 	var a := seg_local(point)
 	var u := (vel.rotated(-global_rotation) * fl).normalized()
+	var out := {"organs": 0, "bones": [], "shatter": false, "spine": false, "stopped": false, "helmet": Armor.NONE}
+	if kind == "head" and enemy and enemy.helmet and Armor.covers(a):
+		var res := Armor.hit(vel)   # [outcome, velocity after]
+		out["helmet"] = res[0]
+		if res[0] != Armor.PIERCE:   # stopped or glanced off: the head is untouched
+			out["stopped"] = res[0] == Armor.STOP
+			out["vel"] = res[1]
+			out["exit"] = point
+			out["energy"] = 0.0
+			out["channel"] = false
+			apply_impulse((vel - (res[1] as Vector2)) * Bullet.MASS * Bullet.IMPACT_GAIN, point - global_position)
+			return out
+		vel = res[1]
+	_inner()
 	var b := a
 	var span := 0.0
 	var hull := Geometry2D.convex_hull(_shape)
@@ -149,7 +171,6 @@ func take_hit(point: Vector2, vel: Vector2) -> Dictionary:
 	var v := vel.length() / PPM
 	var e0 := 0.5 * Bullet.MASS * v * v
 	var bl := Anatomy.bones(kind)
-	var out := {"organs": 0, "bones": [], "shatter": false, "spine": false, "stopped": false}
 	var s := 0.0
 	var lung := false
 	var stop_s := -1.0
@@ -171,7 +192,7 @@ func take_hit(point: Vector2, vel: Vector2) -> Dictionary:
 		var absorb: float = bone[-2]
 		var energy := 0.5 * Bullet.MASS * v * v
 		var shatter := Game.roll("shatter", SHATTER_P)
-		breaks.append(Vector3(p.x, p.y, 3.5 if shatter else 2.0))
+		dmg.breaks.append(Vector3(p.x, p.y, 3.5 if shatter else 2.0))
 		out["bones"].append([p, e[2]])
 		out["shatter"] = out["shatter"] or shatter
 		out["spine"] = out["spine"] or bone[-1]
@@ -193,14 +214,19 @@ func take_hit(point: Vector2, vel: Vector2) -> Dictionary:
 	out["exit"] = seg_global(b)
 	out["vel"] = (u.rotated(turn) * fl).rotated(global_rotation) * v * PPM
 	out["channel"] = channel
-	organs_hit |= out["organs"]
+	dmg.organs |= out["organs"]
 	_wound(a, b if exited else a + u * maxf(stop_s, 0.0), exited, channel, out)
 	# real momentum transfer: what the bullet lost (kg * px/s)
 	apply_impulse((vel - (out["vel"] as Vector2)) * Bullet.MASS * Bullet.IMPACT_GAIN, point - global_position)
 	return out
 
+func _inner() -> Damage:
+	if dmg == null:
+		dmg = Damage.new()
+	return dmg
+
 func _broken_at(p: Vector2) -> bool:
-	for k in breaks:
+	for k in dmg.breaks:
 		if p.distance_to(Vector2(k.x, k.y)) < k.z + 1.5:
 			return true
 	return false
@@ -216,11 +242,11 @@ func _wound(a: Vector2, b: Vector2, exited: bool, channel: bool, info: Dictionar
 	var r_out := 1.5 + dE / 800.0 + (1.2 if bone_hit else 0.0) + (1.0 if info["organs"] else 0.0)
 	var seed_ := randf() * TAU
 	var add := func(poly: PackedVector2Array, c: Color) -> void:
-		_raw.append([poly, c])
+		dmg.raw.append([poly, c])
 		for p in Geometry2D.intersect_polygons(poly, _shape):
-			_decor.append([p, c])
+			dmg.decor.append([p, c])
 	if channel:
-		channels.append(PackedVector2Array([a, b]))
+		dmg.channels.append(PackedVector2Array([a, b]))
 		var w := r_out * 0.6   # torn channel half-width
 		add.call(BodyDraw.capsule(a, b, w * 1.6), SOAK)
 		add.call(BodyDraw.capsule(a, b, w), BodyDraw.MUSCLE)
@@ -255,7 +281,9 @@ func axial(p: Vector2) -> float:
 	return p.y * axis
 
 func cut_across(s: float) -> bool:
-	for c in channels:
+	if dmg == null:
+		return false
+	for c in dmg.channels:
 		var s0 := axial(c[0])
 		var s1 := axial(c[1])
 		if s >= minf(s0, s1) - 2.0 and s <= maxf(s0, s1) + 2.0:
@@ -271,10 +299,7 @@ func split(s: float) -> BodyPart:
 	piece.hi = hi
 	piece.cut_lo = true
 	piece.cut_hi = cut_hi
-	piece.breaks = breaks.duplicate()
-	piece.channels = channels.duplicate()
-	piece._raw = _raw.duplicate()
-	piece.organs_hit = organs_hit
+	piece.dmg = _inner().copy()
 	piece.driven = false
 	piece.freeze = false
 	var t := seg_xform()
@@ -295,10 +320,10 @@ func _add_stumps() -> void:
 		var y0 := s * axis
 		var y1 := (s + inward) * axis
 		for p in Geometry2D.intersect_polygons(_shape, PackedVector2Array([Vector2(-99, y0), Vector2(99, y0), Vector2(99, y1), Vector2(-99, y1)])):
-			_decor.append([p, BodyDraw.MUSCLE])
+			dmg.decor.append([p, BodyDraw.MUSCLE])
 		# bone stub: the bone axis point at s, protruding past the cut with a jagged tip
 		var t := clampf((y0 - bone[1].y) / maxf(0.001, bone[2].y - bone[1].y), 0.0, 1.0)
 		var c: Vector2 = bone[1].lerp(bone[2], t)
 		var tip := Vector2(0.0, -inward * axis * 1.4)
-		_decor.append([PackedVector2Array([c + Vector2(-bone[3], -tip.y * 0.3), c + Vector2(bone[3], -tip.y * 0.3),
+		dmg.decor.append([PackedVector2Array([c + Vector2(-bone[3], -tip.y * 0.3), c + Vector2(bone[3], -tip.y * 0.3),
 			c + tip + Vector2(bone[3] * 0.4, 0.0), c + tip * 0.6, c + tip + Vector2(-bone[3] * 0.6, 0.0)]), BodyDraw.BONE])

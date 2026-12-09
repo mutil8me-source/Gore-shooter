@@ -13,6 +13,35 @@ const WALK_SPEED := 1.25 * S.PPM     # m/s -> px/s
 const DMG_PER_J := 0.03              # health per joule deposited in the body (x HEALTH_MULT)
 const HEALTH_MULT := {"head": 5.0, "chest": 1.4, "abdomen": 1.15, "pelvis": 1.0,
 	"upperarm": 0.45, "forearm": 0.35, "hand": 0.25, "thigh": 0.6, "shin": 0.45, "foot": 0.3}
+## All parts physically joined to p (through the joint graph).
+func connected(p: BodyPart) -> Array[BodyPart]:
+	var out: Array[BodyPart] = [p]
+	var i := 0
+	while i < out.size():
+		for j in joints:
+			if is_instance_valid(j.pin):
+				var o: BodyPart = j.b if j.a == out[i] else (j.a if j.b == out[i] else null)
+				if o and is_instance_valid(o) and not o.driven and not out.has(o):
+					out.append(o)
+		i += 1
+	return out
+
+## Blunt impact from a thrown body (momentum j in kg px/s): flinch, hurt, or
+## knock the enemy down when it is big (a thrown body, a crate).
+func blunt(part: BodyPart, point: Vector2, j: Vector2) -> void:
+	if not alive:
+		return
+	var p := j.length() / S.PPM   # kg m/s
+	if p < 3.0:
+		return
+	health -= p * BLUNT_DMG
+	if OS.is_debug_build() and Game.main._status:
+		print("[event] blunt hit ", part.name, " p=", snappedf(p, 0.1), " kg m/s hp=", roundi(health))
+	if health <= 0.0 or p > KNOCKDOWN_P:
+		die(part, point, j)
+	else:
+		_flinch(part, point, j)
+
 ## Living hit reaction. The real momentum of a 4 g bullet barely moves a limb
 ## (~1 rad/s on the chest, ~0.02 m/s on the whole body); the visible flinch is the
 ## neuromuscular startle/balance response, modelled as damped angular springs per
@@ -27,6 +56,9 @@ const STEP_BACK := 0.6 * S.PPM       # reflexive step away from the hit (px/s)
 ## On a lethal hit the body loses postural tone while the upper body keeps moving
 ## away from the shot; this documented shove (m/s on the trunk + head) adds the
 ## "falls back a bit" on top of the real bullet momentum.
+const SLEEP_MARGIN := 500.0         # px beyond the view before an enemy sleeps
+const BLUNT_DMG := 1.6              # health per kg m/s of thrown-object momentum
+const KNOCKDOWN_P := 70.0            # kg m/s: knocked off the feet (ragdoll)
 const DEATH_SHOVE := 0.7 * S.PPM
 const BROKEN_LIMIT := 2.6            # rad either way: a fractured bone flops
 const SKINS := [Color(0.78, 0.6, 0.5), Color(0.6, 0.43, 0.32), Color(0.45, 0.3, 0.22), Color(0.85, 0.7, 0.6)]
@@ -59,6 +91,9 @@ var kb := 0.0
 var vy := 0.0
 var dead_time := 0.0
 var heart_t := 0.0               # >0: heart torn, seconds until collapse
+var helmet := false
+var asleep := false
+var _cull_t := randf() * 0.25
 var guts := 0                    # intestine ropes spilled
 var parts: Array[BodyPart] = []  # proximal part of each segment
 var tip: Array[BodyPart] = []    # distal-most piece of each segment (children pin to it)
@@ -78,8 +113,7 @@ func _ready() -> void:
 		"pants": Color(0.18, 0.18, 0.2).lerp(Color(0.25, 0.22, 0.16), randf()),
 		"boots": Color(0.07, 0.06, 0.05), "hair": Color(0.1, 0.07, 0.05).lerp(Color(0.35, 0.25, 0.12), randf()),
 		"gloves": Color(0.1, 0.1, 0.1)}
-	if randf() < 0.5:
-		palette["helmet"] = Color(0.25, 0.28, 0.2)
+	helmet = Game.roll("helmet", 0.5)
 	for i in S.COUNT:
 		var p := BodyPart.new()
 		p.setup(i, self, palette)
@@ -96,7 +130,29 @@ func _ready() -> void:
 	phase = randf()
 	_apply_pose(0.0)
 
+## Off-screen culling: enemies well outside the view stop thinking/animating;
+## settled off-screen corpses are frozen (no physics cost) until seen again.
+func _update_sleep() -> void:
+	var cam := Game.player.cam
+	var half := get_viewport().get_visible_rect().size / cam.zoom * 0.5 + Vector2(SLEEP_MARGIN, SLEEP_MARGIN)
+	var view := Rect2(cam.get_screen_center_position() - half, half * 2.0)
+	var at := root_pos if alive else parts[0].global_position
+	var far := not view.has_point(at)
+	if alive:
+		asleep = far
+	elif far != asleep and (not far or dead_time > 3.0):
+		asleep = far
+		for p in _all_parts():
+			if not p.driven:
+				p.freeze = far
+
 func _physics_process(delta: float) -> void:
+	_cull_t -= delta
+	if _cull_t <= 0.0 and Game.player:
+		_cull_t = 0.25
+		_update_sleep()
+	if asleep:
+		return
 	if alive:
 		_think(delta)
 		_react_step(delta)
@@ -200,6 +256,20 @@ func _all_parts() -> Array[BodyPart]:
 func on_part_hit(part: BodyPart, point: Vector2, vel: Vector2) -> Dictionary:
 	var info := part.take_hit(point, vel)
 	var dir := vel.normalized()
+	var hm: int = info["helmet"]
+	if hm != Armor.NONE:
+		Game.blood.sparks(point, -dir)
+		var jh: Vector2 = (vel - (info["vel"] as Vector2)) * Bullet.MASS
+		if hm != Armor.PIERCE and Game.roll("knock", Armor.KNOCK_P):
+			helmet = false
+			part.queue_redraw()
+			Armor.knock_off(part, jh)
+		if OS.is_debug_build() and Game.flag("lab"):
+			print("[autotest] helmet ", ["none", "stop", "glance", "pierce"][hm], " on=", helmet)
+		if hm != Armor.PIERCE:
+			if alive:
+				_flinch(part, point, jh)
+			return info
 	var exited: bool = not info["stopped"]
 	var exit_p: Vector2 = info["exit"]
 	var organs: int = info["organs"]

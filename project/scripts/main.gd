@@ -9,6 +9,7 @@ const AMBIENT_IN := Color(0.08, 0.08, 0.1)
 ## point of a segment (local, H units); outcome dice can be forced via flags.
 const LAB := {
 	"controls": [-1, Vector2.ZERO, {}, 0],
+	"one": [-1, Vector2.ZERO, {}, 0],
 	"tnt": [SkeletonDef.SPINE, Vector2(0.0, -0.05), {"channel": "0", "spill": "0", "lat": "0.6"}, 1],
 	"channel": [SkeletonDef.SPINE, Vector2(0.0, -0.05), {"channel": "1", "spill": "0", "lat": "0.6"}, 1],
 	"bone": [SkeletonDef.R_SHIN, Vector2(0.0, 0.12), {"channel": "0", "shatter": "0", "lat": "0"}, 1],
@@ -17,6 +18,8 @@ const LAB := {
 	"entrails": [SkeletonDef.SPINE, Vector2(0.02, -0.035), {"channel": "1", "spill": "1", "lat": "0.5"}, 2],
 	"brain": [SkeletonDef.HEAD, Vector2(0.0, -0.1), {"channel": "0", "shatter": "0", "lat": "0.5"}, 1],
 	"heart": [SkeletonDef.CHEST, Vector2(0.03, -0.06), {"channel": "0", "shatter": "0", "lat": "0.3"}, 1],
+	"helmet": [SkeletonDef.HEAD, Vector2(0.0, -0.135), {"helmet": "1", "pierce": "0", "knock": "1", "lat": "0"}, 1],
+	"pierce": [SkeletonDef.HEAD, Vector2(0.0, -0.135), {"helmet": "1", "pierce": "1", "knock": "0", "channel": "0", "lat": "0"}, 1],
 }
 
 var ambient := CanvasModulate.new()
@@ -34,6 +37,10 @@ var _lab_shots := 0
 
 func _ready() -> void:
 	Game.main = self
+	if Game.flag("dumplevel"):   # QA: geometry for qa/passable.py
+		print(level.dump())
+		get_tree().quit()
+		return
 	Game.enemies.clear()
 	ambient.color = AMBIENT_OUT
 	add_child(ambient)
@@ -46,6 +53,9 @@ func _ready() -> void:
 	Game.fx_root.name = "FX"
 	add_child(Game.fx_root)
 	player.position = Vector2(150, -10) if Game.flag("indoor") else level.player_spawn
+	if Game.arg("at") != "":   # QA: start at x,y
+		var at := Game.arg("at").split(",")
+		player.position = Vector2(at[0].to_float(), at[1].to_float())
 	player.autotest = Game.flag("autotest")
 	add_child(player)
 	var spawns := level.enemy_spawns
@@ -54,6 +64,10 @@ func _ready() -> void:
 			if Game.arg(k) == "":
 				Game._args[k] = _lab[2][k]
 		spawns = [player.position + Vector2(230, 0)]
+	for i in Game.arg("bench").to_int():   # perf/memory bench: extra idle enemies
+		spawns.append(level.enemy_spawns[0] + Vector2(60 * i, 0))
+	if Game.flag("noenemies"):
+		spawns = []
 	for sp in spawns:
 		var e := Enemy.new()
 		e.root_pos = sp
@@ -64,6 +78,8 @@ func _ready() -> void:
 	if zoom > 0.0:
 		player.cam.zoom = Vector2(zoom, zoom)
 	add_child(Hud.new())
+	if Game.arg("qa") != "":
+		add_child(QaDriver.new())
 	if Game.flag("lowfx"):
 		set_high_fx(false)
 
@@ -95,6 +111,8 @@ func _physics_process(delta: float) -> void:
 			if p != part:
 				b.exclude.append(p.get_rid())
 		Game.fx_root.add_child(b)
+		if _lab_shots == 0:
+			print("[qa] lab start")
 		_lab_shots += 1
 		if Game.arg("slowmo") != "":   # QA photos: slow motion after the shot
 			Engine.time_scale = Game.arg("slowmo").to_float()
@@ -121,10 +139,11 @@ func _print_status() -> void:
 			print("[ragdoll] ", e.name, " joints=", e.joints.size(), " sep/limit=", e.joint_report(), " hips=", e.parts[0].global_position.round())
 	var h := Game.hud
 	print("[status] pos=", player.global_position.round(), " aim=", player.aim, " move=", h.move, " firing=", h.firing,
-		" kills=", player.kills, " fps=", Engine.get_frames_per_second(), " bullets=", Game.fx_root.get_child_count(),
+		" grab=", h.grab, " state=", Player.STATE_NAMES[player.state], " kills=", player.kills, " fps=", Engine.get_frames_per_second(), " bullets=", Game.fx_root.get_child_count(),
 		" phys_ms=", snappedf(Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0, 0.01),
 		" proc_ms=", snappedf(Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0, 0.01),
-		" drops=", Game.blood.drop_count, " decals=", Game.blood.decal_count(), " bodies=", Performance.get_monitor(Performance.PHYSICS_2D_ACTIVE_OBJECTS))
+		" drops=", Game.blood.drop_count, " decals=", Game.blood.decal_count(), " bodies=", Performance.get_monitor(Performance.PHYSICS_2D_ACTIVE_OBJECTS),
+		" mem_kb=", roundi(Performance.get_monitor(Performance.MEMORY_STATIC) / 1024.0), " objs=", Performance.get_monitor(Performance.OBJECT_COUNT))
 
 func on_enemy_killed(e: Enemy) -> void:
 	player.kills += 1

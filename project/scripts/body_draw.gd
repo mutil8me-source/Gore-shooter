@@ -30,10 +30,6 @@ const POLY := {
 	"hair": [Vector2(0.062, -0.122), Vector2(0.05, -0.14), Vector2(0.026, -0.156), Vector2(-0.012, -0.157),
 		Vector2(-0.043, -0.143), Vector2(-0.055, -0.115), Vector2(-0.052, -0.088), Vector2(-0.035, -0.1),
 		Vector2(-0.01, -0.13), Vector2(0.03, -0.135)],
-	"jaw": [Vector2(0.01, -0.07), Vector2(0.06, -0.072), Vector2(0.058, -0.04), Vector2(0.03, -0.036), Vector2(0.0, -0.055)],
-	"ilium": [Vector2(-0.04, -0.075), Vector2(0.035, -0.07), Vector2(0.04, -0.04), Vector2(0.015, -0.01),
-		Vector2(0.02, 0.03), Vector2(-0.01, 0.04), Vector2(-0.03, 0.01), Vector2(-0.055, -0.03)],
-	"tarsals": [Vector2(-0.03, 0.0), Vector2(-0.032, 0.034), Vector2(0.03, 0.03), Vector2(0.02, -0.01)],
 }
 
 # Tapered limb profiles: [t, front half-depth, back half-depth] (H fractions).
@@ -148,6 +144,16 @@ static func area(p: PackedVector2Array) -> float:
 		a += p[i].cross(p[(i + 1) % p.size()])
 	return absf(a) * 0.5
 
+static func centroid(p: PackedVector2Array) -> Vector2:
+	var c := Vector2.ZERO
+	var a := 0.0
+	for i in p.size():
+		var q := p[(i + 1) % p.size()]
+		var k := p[i].cross(q)
+		a += k
+		c += (p[i] + q) * k
+	return c / (3.0 * a) if absf(a) > 0.001 else p[0]
+
 static func circle(c: Vector2, r: float, n := 10) -> PackedVector2Array:
 	var p := PackedVector2Array()
 	for i in n:
@@ -174,9 +180,5 @@ static func _cloth_detail(ci: CanvasItem, kind: String, d: Color) -> void:
 
 static func _head_detail(ci: CanvasItem, palette: Dictionary, sh: Color) -> void:
 	ci.draw_colored_polygon(outline("hair"), palette.get("hair", Color(0.12, 0.08, 0.05)) * sh)
-	if palette.has("helmet"):
-		var hc: Color = palette["helmet"] * sh
-		ci.draw_circle(Vector2(0.004, -0.122) * H, 0.05 * H, hc)
-		ci.draw_line(Vector2(-0.05, -0.11) * H, Vector2(0.07, -0.112) * H, hc.darkened(0.3), 2.0)
 	ci.draw_circle(Vector2(0.05, -0.1) * H, 1.2, Color(0.05, 0.03, 0.03))
 	ci.draw_line(Vector2(0.006, -0.09) * H, Vector2(0.014, -0.1) * H, (palette.get("skin", SKIN_COLOR) as Color).darkened(0.35) * sh, 1.0)

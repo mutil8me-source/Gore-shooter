@@ -59,7 +59,7 @@ func _ready() -> void:
 	_line.resize(ROPE_N)
 
 ## Bone fragments from a fracture at pos, flying roughly along dir.
-func fragments(pos: Vector2, dir: Vector2, count: int, shatter: bool) -> void:
+func fragments(pos: Vector2, dir: Vector2, count: int, shatter: bool, col := BodyDraw.BONE) -> void:
 	for i in count:
 		var f := _frags[_frag_i]
 		_frag_t[_frag_i] = FRAG_LIFE
@@ -70,6 +70,7 @@ func fragments(pos: Vector2, dir: Vector2, count: int, shatter: bool) -> void:
 			pts.append(Vector2.from_angle(TAU * k / 4.0 + randf_range(-0.5, 0.5)) * sz * Vector2(randf_range(1.0, 2.2), 1.0))
 		(f.get_child(0) as CollisionShape2D).shape.points = pts
 		f.set_meta("poly", pts)
+		f.set_meta("col", col)
 		f.mass = clampf(sz * sz * 0.004, 0.002, 0.02)   # 2-20 g
 		f.process_mode = Node.PROCESS_MODE_INHERIT
 		f.visible = true
@@ -82,7 +83,7 @@ func fragments(pos: Vector2, dir: Vector2, count: int, shatter: bool) -> void:
 func _draw_frag(f: RigidBody2D) -> void:
 	var pts: PackedVector2Array = f.get_meta("poly", PackedVector2Array())
 	if pts.size() >= 3:
-		f.draw_colored_polygon(pts, BodyDraw.BONE)
+		f.draw_colored_polygon(pts, f.get_meta("col", BodyDraw.BONE))
 
 ## Starts an intestine rope paying out of the wound at world pos (oldest rope reused).
 func spill(part: BodyPart, pos: Vector2, dir: Vector2) -> bool:

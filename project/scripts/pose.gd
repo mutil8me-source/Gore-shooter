@@ -31,6 +31,7 @@ var air_t := 0.5
 var ik := false                  # arms reach for hand_r / hand_l (offsets from the near shoulder, facing-right space)
 var hand_r := Vector2.ZERO
 var hand_l := Vector2.ZERO
+var hand_abs := false             # hand_r / hand_l are rig-space points (facing right, needs lift_w = 1)
 var aim := Vector2.RIGHT          # facing-right space
 var react := PackedFloat32Array() # per-segment hit-reaction offsets (rad), cumulative down the chain
 var lift := NAN                   # hip height override (px, negative = up); NAN = feet on the floor
@@ -85,6 +86,22 @@ func clip(data: Array, u: float, loop: bool, w: float) -> float:
 		var r := deg_to_rad(lerpf(data[a + k], data[b + k], f))
 		rot[CLIP_SEG[k]] = lerp_angle(rot[CLIP_SEG[k]], r, w)
 	return lerpf(data[a + 10], data[b + 10], f) * H
+
+## Body-relative clip (MocapData TUCK/ROLL/CLIMB/HANG): the clip gives the body
+## SHAPE relative to the hips; base = hips angle (rad) supplied by the caller
+## (with use_pitch the clip's own body pitch is added).
+func clip_rel(data: Array, u: float, loop: bool, w: float, base := 0.0, use_pitch := false) -> void:
+	var n := data.size() / MocapData.STRIDE
+	var x := (fposmod(u, 1.0) if loop else clampf(u, 0.0, 1.0)) * (n if loop else n - 1)
+	var i0 := mini(int(x), n - 1)
+	var i1 := (i0 + 1) % n if loop else mini(i0 + 1, n - 1)
+	var f := x - int(x)
+	var a := i0 * MocapData.STRIDE
+	var b := i1 * MocapData.STRIDE
+	var hips := base + (deg_to_rad(lerpf(data[a], data[b], f)) if use_pitch else 0.0)
+	rot[S.HIPS] = lerp_angle(rot[S.HIPS], hips, w)
+	for k in range(1, CLIP_SEG.size()):
+		rot[CLIP_SEG[k]] = lerp_angle(rot[CLIP_SEG[k]], hips + deg_to_rad(lerpf(data[a + k], data[b + k], f)), w)
 
 ## Starts a cross-fade from the last finished pose over t seconds.
 func fade(t: float) -> void:
@@ -150,7 +167,7 @@ func _finish(facing: float, hip_y: float) -> void:
 		for k in 2:
 			var a := S.R_ARM + 3 * k
 			var sh := pos[a]
-			var to := near + (hand_l if k else hand_r) - sh
+			var to := ((hand_l if k else hand_r) - Vector2(0.0, lift) if hand_abs else near + (hand_l if k else hand_r)) - sh
 			var d := clampf(to.length(), 4.0, L1 + L2 - 0.5)
 			var base := to.angle()
 			var c := acos(clampf((L1 * L1 + d * d - L2 * L2) / (2.0 * L1 * d), -1.0, 1.0))

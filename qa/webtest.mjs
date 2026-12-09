@@ -77,6 +77,14 @@ if (q.includes('controls')) {
   await touch('touchEnd', [{ ...L, x: L.x + 72 }]);
   await wait(1200);
   check('running jump = mocap leap', !!since(i, /\[event\] jump leap=true/));
+  // 5. GRAB button (above JUMP): its own dead zone, multi-touch with the stick
+  i = logs.length;
+  const G = { ...g(-110, -330), id: 5 };
+  await touch('touchStart', [{ ...L, x: L.x + 30 }, { ...G, x: G.x + 60 * k }]);   // inside 1.2 r
+  await wait(1300);
+  check('grab button (dead zone, with stick held)', !!since(i, /\[status\].*grab=true/) && !since(i, /\[status\].*firing=true/));
+  await touch('touchEnd', []);
+  await wait(600);
   // hold stick + tap-aim for the screenshot
   await touch('touchStart', [{ ...L, x: L.x + 40 }, { x: vp.width * 0.7, y: vp.height * 0.4, id: 9 }]);
   await wait(600);
@@ -84,6 +92,11 @@ if (q.includes('controls')) {
   await touch('touchEnd', []);
 } else if (process.env.SHOTS) {
   // series of screenshots at the given ms offsets: shot-<ms>.png
+  // (offsets count from the first log line matching $SYNC, e.g. "qa start")
+  if (process.env.SYNC) {
+    const re = new RegExp(process.env.SYNC);
+    for (let n = 0; n < 600 && !logs.some(l => re.test(l)); n++) await wait(100);
+  }
   let t = 0;
   for (const ms of process.env.SHOTS.split(',').map(Number)) {
     await wait(ms - t); t = ms;

@@ -56,6 +56,13 @@ func _physics_process(delta: float) -> void:
 				to = from + velocity.normalized() * maxf(left, 1.0)
 				continue
 			to = p
+		elif col.has_method("on_bullet"):   # wood: the round passes through (and may break it)
+			velocity = col.on_bullet(p, velocity)
+			exclude.append(col.get_rid())
+			var left := (to - from).length() - (p - from).length()
+			from = p + velocity.normalized() * 0.3
+			to = from + velocity.normalized() * maxf(left, 1.0)
+			continue
 		elif col is RigidBody2D:   # loose props: the bullet stops and gives up all its momentum
 			(col as RigidBody2D).apply_impulse(velocity * MASS * IMPACT_GAIN, p - col.global_position)
 			Game.blood.sparks(p, -dir)

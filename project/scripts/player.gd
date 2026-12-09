@@ -4,6 +4,17 @@ extends CharacterBody2D
 ## SkeletonDef proportions as the enemies), rifle + flashlight that follow the
 ## aim, physical bullets. Walking uses the procedural gait; running, the running
 ## jump and both landings use motion capture (MocapData, CMU database).
+## Round 3 moves (body-shape mocap + procedural/physical whole-body motion):
+##  * FLIP  - jump again in the air: tucked somersault (TUCK shape, procedural
+##            spin); held = keeps flipping, released = finishes to upright;
+##  * ROLL  - touching down mid-flip: rolls on the ground (rolling without
+##            slipping, v = w r) until upright, then stands (ROLL shape);
+##  * CLIMB - grab at a ledge: procedural root path + CLIMB shape, hands on the edge;
+##  * HANG  - grab a ceiling, beam or light fixture: the body becomes a rigid
+##            body on a PinJoint2D hinge at the hand (swing by momentum or the
+##            stick); the other hand aims and fires the rifle one-handed;
+##  * carrying / throwing things: see Grab.
+## The whole rig rotates about the hips (`spin`) for flips, rolls and swings.
 
 const H := SkeletonDef.H
 const PPM := SkeletonDef.PPM
@@ -16,7 +27,17 @@ const FIRE_INTERVAL := 0.1            # 600 rpm
 const GUN_LEN := 0.5 * H
 const SHOULDER := Vector2(0, -0.8 * H)
 const FADE := 0.12                    # s cross-fade between animation states
-enum { GROUND, LEAP, LAND_RUN, LAND_STOP }
+const HIP_Y := -0.55 * H              # hips (~ centre of mass) above the feet
+const FLIP_W := 11.0                  # rad/s tucked somersault (~0.57 s per turn)
+const ROLL_R := 0.2 * H               # tucked body rolling radius (0.36 m)
+const ROLL_W_MIN := 4.0               # rad/s: you push through a slow roll
+const LEDGE_REACH := 160.0            # px above the feet the hands reach (2.3 m)
+const CLIMB_T := 1.0                  # s ledge climb
+const HANG_PUMP := 260.0 * PPM        # N (px units): swing effort from the stick
+const DRAG_THROW := 30.0              # screen px of grab-drag that makes a release a throw
+const DRAG_FULL := 140.0              # screen px for a full-strength throw
+enum { GROUND, LEAP, LAND_RUN, LAND_STOP, FLIP, ROLL, CLIMB, HANG }
+const STATE_NAMES := ["GROUND", "LEAP", "LAND_RUN", "LAND_STOP", "FLIP", "ROLL", "CLIMB", "HANG"]
 
 var facing := 1.0
 var aim := Vector2.RIGHT
@@ -36,33 +57,53 @@ var kills := 0
 var autotest := false   # demo/QA bot: walks to the nearest enemy and shoots it
 var muzzle_pos := Vector2.ZERO
 var cam_focus := Vector2.INF   # QA lab: fixed camera offset
+var qa := {}                   # QA: scripted input overrides
+# whole-body rotation (flip / roll / swing), rad, forward-positive
+var spin := 0.0
+var spin_w := 0.0
+var spin_to := 0.0                    # flip/roll target (a multiple of TAU = upright)
+var spin_dir := 1.0                   # facing when the flip started
+var pivot_y := HIP_Y
+var _ledge_from := Vector2.ZERO
+var _ledge_to := Vector2.ZERO
+var _ledge_edge := Vector2.ZERO
+var _swing: RigidBody2D
+var _hang_pin: PinJoint2D
+var _hang_anchor: StaticBody2D
+var hang_point := Vector2.ZERO
 
 var rig := PlayerRig.new()
 var cam := Camera2D.new()
 var flashlight := PointLight2D.new()
 var muzzle_light := PointLight2D.new()
+var grab: Grab
+var _cs := CollisionShape2D.new()
 # per-frame input (filled by _read_input)
 var _move := 0.0
 var _aim_in := Vector2.ZERO
 var _fire := false
 var _jump := false
 var _run := false
+var _grab := false
+var _grab_was := false
+var _grab_lock := false              # let go of a swing: grab must be re-pressed to catch again
+var _grab_drag := Vector2.ZERO
 var _q := PhysicsRayQueryParameters2D.new()
 
 func _ready() -> void:
 	Game.player = self
+	grab = Grab.new(self)
 	collision_layer = Game.LAYER_PLAYER
 	collision_mask = Game.LAYER_WORLD | Game.LAYER_PROP
 	floor_snap_length = 8.0
 	floor_max_angle = deg_to_rad(50)
 	_q.collision_mask = Game.LAYER_WORLD
-	var cs := CollisionShape2D.new()
 	var cap := CapsuleShape2D.new()
 	cap.radius = 0.06 * H
 	cap.height = 0.96 * H
-	cs.shape = cap
-	cs.position = Vector2(0, -0.48 * H - 1.0)
-	add_child(cs)
+	_cs.shape = cap
+	_cs.position = Vector2(0, -0.48 * H - 1.0)
+	add_child(_cs)
 	rig.z_index = 4
 	rig.z_as_relative = false
 	add_child(rig)
@@ -107,6 +148,8 @@ func _read_input() -> void:
 	_fire = hud.firing
 	_jump = hud.jump
 	_run = hud.running
+	_grab = hud.grab or Input.is_physical_key_pressed(KEY_G)
+	_grab_drag = hud.grab_drag
 	var kx := float(Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT)) \
 		- float(Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT))
 	if kx != 0.0:
@@ -119,6 +162,14 @@ func _read_input() -> void:
 	_fire = _fire or Input.is_physical_key_pressed(KEY_J) or Input.is_physical_key_pressed(KEY_CTRL)
 	if autotest:
 		_autopilot()
+	if not qa.is_empty():   # scripted QA input (QaDriver)
+		_move = qa.get("move", 0.0)
+		_jump = qa.get("jump", false)
+		_grab = qa.get("grab", false) or Game.hud.grab
+		_grab_drag = qa.get("drag", _grab_drag)
+		_fire = qa.get("fire", false)
+		if qa.has("aim"):
+			_aim_in = qa["aim"]
 
 func _autopilot() -> void:
 	var best: Enemy = null
@@ -140,17 +191,51 @@ func _autopilot() -> void:
 		if _move != 0.0 and is_on_wall():
 			_jump = not jump_was_up
 
+## Hands busy: the rifle is slung (two-handed carry, fireman's carry, climbing, tuck).
+func slung() -> bool:
+	return grab.mode == Grab.TWO or grab.mode == Grab.SHOULDER or state == CLIMB or state == FLIP or state == ROLL
+
 func _physics_process(delta: float) -> void:
 	_read_input()
 	if _aim_in.length() > 0.2:
 		aim = _aim_in.normalized()
 	elif absf(_move) > 0.2:
 		aim = Vector2(signf(_move), aim.y * 0.9).normalized()
-	if absf(aim.x) > 0.05:
+	if absf(aim.x) > 0.05 and state != FLIP and state != ROLL and state != CLIMB:
 		facing = signf(aim.x)
+	_grab_lock = _grab_lock and _grab
+	var pressed := _grab and not _grab_was
+	var released := _grab_was and not _grab
+	_grab_was = _grab
+	state_t += delta
+	match state:
+		HANG:
+			_hang_step(delta, released)
+		CLIMB:
+			_climb_step(delta)
+		_:
+			_move_step(delta, pressed, released)
+	fire_cd -= delta
+	recoil = move_toward(recoil, 0.0, delta * 6.0)
+	_update_rig(delta)
+	grab.update(_hold_point(), delta)
+	if _fire and fire_cd <= 0.0 and not slung():
+		if fire_cd < -0.3:
+			_event("fire")
+		fire_cd = FIRE_INTERVAL
+		_shoot()
+	muzzle_light.energy = move_toward(muzzle_light.energy, 0.0, delta * 30.0)
+	cam.offset = cam_focus if cam_focus.is_finite() else cam.offset.lerp(aim * 90.0, clampf(delta * 3.0, 0.0, 1.0))
+
+## Walking, running, jumping, flips and rolls (CharacterBody2D).
+func _move_step(delta: float, pressed: bool, released: bool) -> void:
+	var load_k := clampf(1.0 - grab.mass / 160.0, 0.45, 1.0) if grab.mode != Grab.NONE else 1.0
 	var running := _run and _move * facing > 0.2 and state != LAND_STOP
-	var target := 0.0 if state == LAND_STOP else clampf(_move, -1.0, 1.0) * (RUN_SPEED if running else MAX_SPEED)
-	velocity.x = move_toward(velocity.x, target, (STOP_DECEL if state == LAND_STOP else ACCEL) * delta)
+	if state == ROLL:   # rolling without slipping
+		velocity.x = spin_dir * spin_w * ROLL_R
+	else:
+		var target := 0.0 if state == LAND_STOP else clampf(_move, -1.0, 1.0) * (RUN_SPEED if running else MAX_SPEED) * load_k
+		velocity.x = move_toward(velocity.x, target, (STOP_DECEL if state == LAND_STOP else ACCEL) * delta)
 	var grounded := is_on_floor()
 	if grounded:
 		coyote = 0.12
@@ -159,40 +244,249 @@ func _physics_process(delta: float) -> void:
 		coyote -= delta
 		air_t += delta
 		velocity.y += Game.GRAVITY * delta
-	if _jump and not jump_was_up and coyote > 0.0:
-		velocity.y = -JUMP_V
+	var jump_pressed := _jump and not jump_was_up
+	jump_was_up = _jump
+	if jump_pressed and coyote > 0.0 and state != ROLL:
+		# legs give the same push; a load makes the jump lower (v ~ sqrt(m / (m + load)))
+		velocity.y = -JUMP_V * sqrt(SkeletonDef.BODY_MASS / (SkeletonDef.BODY_MASS + grab.mass))
 		coyote = 0.0
 		_event("jump leap=%s" % (run_w > 0.5))
 		if run_w > 0.5:   # running jump: mocap leap
 			_set_state(LEAP)
 			stop_w = 0.0
-	jump_was_up = _jump
+	elif jump_pressed and not grounded and (state == GROUND or state == LEAP) and grab.mode <= Grab.ONE:
+		_start_flip(FLIP_W)
+	# grab: carry / drop / throw, ledges and hanging
+	if grab.mode != Grab.NONE:
+		if released:
+			if _grab_drag.length() > DRAG_THROW:   # slingshot: throw opposite to the drag
+				grab.release(-_grab_drag, clampf(_grab_drag.length() / DRAG_FULL, 0.2, 1.0))
+			else:
+				grab.release()
+	elif _grab and not _grab_lock and (pressed or not grounded) and state != ROLL:
+		if _try_grab(pressed, grounded):
+			return
 	move_and_slide()
 	for i in get_slide_collision_count():   # push loose props
 		var c := get_slide_collision(i)
 		var rb := c.get_collider() as RigidBody2D
 		if rb:
 			rb.apply_central_impulse(-c.get_normal() * 20.0)
+	_spin_step(delta)
 	_animate(delta, running)
-	fire_cd -= delta
-	recoil = move_toward(recoil, 0.0, delta * 6.0)
-	_update_rig(delta)
-	if _fire and fire_cd <= 0.0:
-		if fire_cd < -0.3:
-			_event("fire")
-		fire_cd = FIRE_INTERVAL
-		_shoot()
-	muzzle_light.energy = move_toward(muzzle_light.energy, 0.0, delta * 30.0)
-	cam.offset = cam_focus if cam_focus.is_finite() else cam.offset.lerp(aim * 90.0, clampf(delta * 3.0, 0.0, 1.0))
+
+## Flip / roll progress, and easing back upright after a swing release.
+func _spin_step(delta: float) -> void:
+	match state:
+		FLIP:
+			spin += spin_w * delta
+			if _jump:   # held: keep somersaulting
+				spin_to = ceilf(spin / TAU) * TAU
+			if is_on_floor():
+				var left := spin_to - spin
+				if left < 0.7 or left > TAU - 0.5:   # close enough to upright: land on the feet
+					_event("flip landed upright")
+					spin = 0.0
+					_set_state(LAND_STOP)
+				else:
+					_event("roll left=%.2f" % left)
+					_set_state(ROLL)
+					pivot_y = HIP_Y
+			elif spin >= spin_to:
+				_event("flip upright")
+				spin = 0.0
+				_set_state(GROUND)
+		ROLL:
+			spin_w = maxf(ROLL_W_MIN, spin_w - 3.0 * delta)
+			spin += spin_w * delta
+			pivot_y = move_toward(pivot_y, -ROLL_R, 400.0 * delta)
+			if spin >= spin_to:
+				_event("stand")
+				spin = 0.0
+				pivot_y = HIP_Y
+				_set_state(GROUND)
+		_:
+			if spin != 0.0:   # e.g. let go of a swing: the body rights itself in the air
+				spin = move_toward(wrapf(spin, -PI, PI), 0.0, 9.0 * delta)
+				pivot_y = HIP_Y
+
+func _start_flip(w: float) -> void:
+	spin_dir = facing
+	spin_w = w
+	spin = wrapf(spin, -PI, PI)
+	spin_to = ceilf(maxf(spin, 0.001) / TAU) * TAU
+	pivot_y = HIP_Y
+	_event("flip start")
+	_set_state(FLIP)
+
+## Grab press: in the air prefer hanging / ledges, on the ground prefer items.
+func _try_grab(pressed: bool, grounded: bool) -> bool:
+	if pressed and grounded and grab.try_grab(_hand_world()):
+		return false
+	if _try_hang() or _try_ledge():
+		return true
+	if pressed and not grounded:
+		grab.try_grab(_hand_world())
+	return false
+
+func _hand_world() -> Vector2:
+	return global_position + Vector2(facing * 0.25 * H, -0.28 * H)   # reach down to the floor too
+
+## Where the held thing goes (world): free hand, chest (two hands) or shoulder.
+func _hold_point() -> Vector2:
+	match grab.mode:
+		Grab.ONE:
+			return global_position + rig.transform * rig.pose.pos[SkeletonDef.L_HAND] + Vector2(0, 4)
+		Grab.TWO:
+			return global_position + Vector2(facing * 0.3 * H, -0.62 * H)
+		Grab.SHOULDER:
+			return global_position + Vector2(-facing * 0.02 * H, -0.86 * H)
+	return global_position
+
+## Ledge in front within reach with standing room on top -> CLIMB.
+func _try_ledge() -> bool:
+	var space := get_world_2d().direct_space_state
+	var fx := facing * 0.2 * H
+	_q.from = global_position + Vector2(fx, -LEDGE_REACH)
+	_q.to = global_position + Vector2(fx, -0.25 * H)
+	var hit := space.intersect_ray(_q)
+	if hit.is_empty() or hit["normal"].y > -0.7:
+		return false
+	var top: float = hit["position"].y
+	var edge := Vector2(hit["position"].x, top)
+	# find the edge: step back towards the player until the top surface ends
+	for k in 6:
+		_q.from = Vector2(edge.x - facing * 4.0, top - 4.0)
+		_q.to = Vector2(edge.x - facing * 4.0, top + 4.0)
+		if space.intersect_ray(_q).is_empty():
+			break
+		edge.x -= facing * 4.0
+	_q.from = Vector2(edge.x + facing * 14.0, top - 4.0)   # standing room on top
+	_q.to = Vector2(edge.x + facing * 14.0, top - 0.95 * H)
+	if not space.intersect_ray(_q).is_empty():
+		return false
+	_ledge_from = global_position
+	_ledge_to = Vector2(edge.x + facing * 16.0, top - 1.0)
+	_ledge_edge = edge
+	spin = 0.0
+	velocity = Vector2.ZERO
+	_cs.disabled = true
+	_event("climb start rise=%d" % roundi(global_position.y - top))
+	_set_state(CLIMB)
+	return true
+
+func _climb_step(delta: float) -> void:
+	var u := clampf(state_t / CLIMB_T, 0.0, 1.0)
+	global_position = Vector2(lerpf(_ledge_from.x, _ledge_to.x, smoothstep(0.45, 1.0, u)),
+		lerpf(_ledge_from.y, _ledge_to.y, smoothstep(0.0, 0.62, u)))
+	if u >= 1.0:
+		_cs.disabled = false
+		_event("climb done")
+		_set_state(GROUND)
+	_animate(delta, false)
+
+## Ceiling / beam / light fixture above the hand -> HANG on a hinge.
+func _try_hang() -> bool:
+	var reach := global_position + Vector2(0, -1.18 * H)
+	var point := Vector2.INF
+	var anchor: StaticBody2D = null
+	for p in Game.level.hang_points:
+		if p.distance_to(reach) < 0.22 * H:
+			point = p + Vector2(0, -3)
+	if not point.is_finite():
+		_q.from = global_position + Vector2(0, -0.7 * H)
+		_q.to = reach + Vector2(0, -0.1 * H)
+		var hit := _q_hit()
+		if hit.is_empty() or hit["normal"].y < 0.7:
+			return false
+		point = hit["position"] + Vector2(0, 2)
+		anchor = hit["collider"] as StaticBody2D
+	_start_hang(point, anchor)
+	return true
+
+func _q_hit() -> Dictionary:
+	return get_world_2d().direct_space_state.intersect_ray(_q)
+
+func _start_hang(point: Vector2, anchor: StaticBody2D) -> void:
+	hang_point = point
+	_swing = RigidBody2D.new()
+	_swing.mass = SkeletonDef.BODY_MASS
+	_swing.collision_layer = 0
+	_swing.collision_mask = Game.LAYER_WORLD | Game.LAYER_PROP
+	_swing.angular_damp = 0.3
+	_swing.linear_damp = 0.05
+	var cs := CollisionShape2D.new()
+	var cap := CapsuleShape2D.new()
+	cap.radius = 0.08 * H
+	cap.height = 0.9 * H
+	cs.shape = cap
+	_swing.add_child(cs)
+	var arm := 0.63 * H   # hips to the gripping hand, arm overhead
+	Game.fx_root.add_child(_swing)
+	var rot := wrapf(spin * spin_dir, -PI, PI) if state == FLIP else 0.0
+	_swing.global_transform = Transform2D(rot, point + Vector2(0, arm).rotated(rot))
+	_swing.linear_velocity = velocity
+	_swing.angular_velocity = spin_w * spin_dir if state == FLIP else 0.0
+	if anchor == null:
+		_hang_anchor = StaticBody2D.new()
+		_hang_anchor.collision_layer = 0
+		Game.fx_root.add_child(_hang_anchor)
+		_hang_anchor.global_position = point
+		anchor = _hang_anchor
+	_hang_pin = PinJoint2D.new()
+	_hang_pin.disable_collision = true
+	Game.fx_root.add_child(_hang_pin)
+	_hang_pin.global_position = point
+	_hang_pin.node_a = _hang_pin.get_path_to(anchor)
+	_hang_pin.node_b = _hang_pin.get_path_to(_swing)
+	_cs.disabled = true
+	_event("hang start at=%s" % point.round())
+	_set_state(HANG)
+
+func _hang_step(delta: float, released: bool) -> void:
+	var jump_pressed := _jump and not jump_was_up
+	jump_was_up = _jump
+	if not is_instance_valid(_swing):
+		_set_state(GROUND)
+		return
+	_swing.apply_central_force(Vector2(_move * HANG_PUMP, 0.0))   # pumping the swing
+	global_position = _swing.global_position - Vector2(0, HIP_Y)
+	velocity = _swing.linear_velocity
+	spin = _swing.rotation * facing
+	spin_dir = facing
+	pivot_y = HIP_Y
+	if released or jump_pressed:
+		_end_hang(jump_pressed)
+	_animate(delta, false)
+
+func _end_hang(flip: bool) -> void:
+	var w := _swing.angular_velocity * facing
+	velocity = _swing.linear_velocity
+	if flip:
+		velocity.y = minf(velocity.y, 0.0) - JUMP_V * 0.5
+	_swing.queue_free()
+	_hang_pin.queue_free()
+	if _hang_anchor:
+		_hang_anchor.queue_free()
+		_hang_anchor = null
+	_cs.disabled = false
+	_grab_lock = true
+	air_t = 0.2
+	coyote = 0.0
+	_event("hang release flip=%s" % flip)
+	if flip:   # somersault out of the swing, keeping its rotation
+		_start_flip(maxf(FLIP_W, w))
+	else:
+		_set_state(GROUND)
 
 ## QA log line (?status only).
 func _event(what: String) -> void:
 	if Game.main._status:
-		print("[event] ", what, " pos=", global_position.round(), " aim=", aim, " vx=", roundi(velocity.x))
+		print("[event] ", what, " pos=", global_position.round(), " aim=", aim, " vx=", roundi(velocity.x), " spin=", snappedf(spin, 0.01))
 
 func _set_state(s: int) -> void:
 	if s != GROUND:
-		_event("state %s" % ["GROUND", "LEAP", "LAND_RUN", "LAND_STOP"][s])
+		_event("state %s" % STATE_NAMES[s])
 	state = s
 	state_t = 0.0
 	rig.pose.fade(FADE)
@@ -200,11 +494,10 @@ func _set_state(s: int) -> void:
 ## Gait phases and the GROUND / LEAP / LAND state machine.
 func _animate(delta: float, running: bool) -> void:
 	var spd := absf(velocity.x)
-	state_t += delta
 	amp = lerpf(amp, clampf(spd / (1.6 * PPM), 0.0, 1.25), clampf(delta * 8.0, 0.0, 1.0))
 	phase += velocity.x * facing * delta / lerpf(0.7 * H, 1.2 * H, clampf(spd / MAX_SPEED, 0.0, 1.0))
 	var was := run_w
-	run_w = move_toward(run_w, 1.0 if running and is_on_floor() else 0.0, delta * 5.0)
+	run_w = move_toward(run_w, 1.0 if running and is_on_floor() and state <= LAND_STOP else 0.0, delta * 5.0)
 	if was == 0.0 and run_w > 0.0:
 		run_phase = fposmod(phase, 1.0)   # both cycles start at right heel strike
 		_event("run")
@@ -224,21 +517,40 @@ func _animate(delta: float, running: bool) -> void:
 				run_w = 0.0
 				_set_state(GROUND)
 
+## Rig-space (facing right, unrotated) point of a world point.
+func _rig_point(w: Vector2) -> Vector2:
+	var r := rig.transform.affine_inverse() * (w - global_position)
+	return Vector2(r.x * facing, r.y)
+
 func _update_rig(delta: float) -> void:
-	var aim_r := Vector2(aim.x * facing, aim.y)      # aim in facing-right space
+	var p := rig.pose
+	var body_rot := spin * (spin_dir if state == FLIP or state == ROLL else facing)
+	var pivot := Vector2(0.0, pivot_y)
+	rig.transform = Transform2D(body_rot, pivot - pivot.rotated(body_rot))
+	var aim_b := aim.rotated(-body_rot)
+	var aim_r := Vector2(aim_b.x * facing, aim_b.y)   # aim in facing-right body space
 	var down := Vector2(-aim_r.y, aim_r.x)
 	var stock := Vector2(0.0, -0.012 * H) - aim_r * recoil * 0.03 * H
-	var p := rig.pose
 	p.ik = true
+	p.hand_abs = false
 	p.hand_r = stock + aim_r * 0.13 * H + down * 0.035 * H
 	p.hand_l = stock + aim_r * 0.3 * H + down * 0.02 * H
 	p.aim = aim_r
-	p.airborne = not is_on_floor() and air_t > 0.08
+	p.airborne = not is_on_floor() and air_t > 0.08 and state <= LAND_STOP
 	p.air_t = clampf(air_t * 3.0, 0.0, 1.0)
 	p.lean = aim_r.y * 0.12
 	p.head = aim_r.y * 0.35
 	p.walk_angles(phase, amp)
 	p.lift_w = 0.0
+	match grab.mode:   # hands for what is carried
+		Grab.ONE:
+			p.hand_l = Vector2(0.1 * H, 0.3 * H)
+		Grab.TWO:
+			p.hand_r = Vector2(0.27 * H, 0.16 * H)
+			p.hand_l = Vector2(0.29 * H, 0.14 * H)
+		Grab.SHOULDER:
+			p.hand_r = Vector2(0.1 * H, 0.02 * H)
+			p.hand_l = Vector2(0.06 * H, -0.04 * H)
 	match state:
 		GROUND:
 			if run_w > 0.0:
@@ -256,24 +568,75 @@ func _update_rig(delta: float) -> void:
 		LAND_STOP:
 			p.lift = p.clip(MocapData.STOP_LAND, state_t / MocapData.STOP_LAND_TIME, false, 1.0)
 			p.lift_w = 1.0
+		FLIP:   # tuck in, hold the tuck, open out over the last ~70 degrees
+			var left := spin_to - spin
+			var u := minf(0.45, state_t * 3.0) if left > 1.2 or _jump else lerpf(0.75, 0.45, left / 1.2)
+			p.clip_rel(MocapData.TUCK, u, false, 1.0)
+			_tuck_arms(p)
+			p.lift = pivot_y
+			p.lift_w = 1.0
+		ROLL:   # rolling on the back, then the stand-up of the mocap roll
+			var u := clampf(1.0 - (spin_to - spin) / (1.5 * PI), 0.25, 1.0)
+			p.clip_rel(MocapData.ROLL, u, false, 1.0)
+			_tuck_arms(p)
+			p.lift = pivot_y
+			p.lift_w = 1.0
+		CLIMB:
+			var u := clampf(state_t / CLIMB_T, 0.0, 1.0)
+			p.clip_rel(MocapData.CLIMB, u, false, 1.0, 0.0, true)
+			p.lift = HIP_Y
+			p.lift_w = 1.0
+			if u < 0.7:   # both hands on the edge
+				p.hand_abs = true
+				p.hand_r = _rig_point(_ledge_edge + Vector2(-facing * 3.0, -2.0))
+				p.hand_l = _rig_point(_ledge_edge + Vector2(-facing * 6.0, -2.0))
+		HANG:   # mocap swing shape indexed by the swing angle and direction
+			var a := clampf(rad_to_deg(spin), -49.0, 49.0)
+			var u := 0.56 * (a + 49.0) / 98.0 if _swing.angular_velocity * facing >= 0.0 else 0.56 + 0.44 * (49.0 - a) / 98.0
+			p.clip_rel(MocapData.HANG, u, true, 1.0)
+			p.lift = HIP_Y
+			p.lift_w = 1.0
+			p.hand_abs = true   # gripping hand on the hinge; the trigger hand aims the rifle
+			var sh := Vector2(SkeletonDef.OFF[SkeletonDef.SPINE].x, HIP_Y) + SkeletonDef.OFF[SkeletonDef.CHEST] + SkeletonDef.OFF[SkeletonDef.R_ARM]
+			p.hand_l = _rig_point(hang_point)
+			p.hand_r = sh + stock + aim_r * 0.24 * H + down * 0.03 * H
 	p.finish(facing, delta)
 	var sh := p.pos[SkeletonDef.R_ARM]
 	var stock_fr := Vector2(sh.x * facing, sh.y) + stock
 	var muzzle_fr := stock_fr + aim_r * GUN_LEN
 	rig.facing = facing
-	rig.gun_from = Vector2(stock_fr.x * facing, stock_fr.y)
-	rig.gun_to = Vector2(muzzle_fr.x * facing, muzzle_fr.y)
+	rig.slung = slung()
+	if rig.slung:   # rifle across the back: hip to shoulder blade
+		var b := p.pos[SkeletonDef.HIPS] + Vector2(-0.07 * H * facing, -0.02 * H)
+		var t := p.pos[SkeletonDef.CHEST] + Vector2.from_angle(p.rot[SkeletonDef.CHEST] - PI * 0.5) * 0.14 * H + Vector2(-0.07 * H * facing, 0.0)
+		rig.gun_from = b
+		rig.gun_to = b + (t - b).normalized() * GUN_LEN
+	else:
+		rig.gun_from = Vector2(stock_fr.x * facing, stock_fr.y)
+		rig.gun_to = Vector2(muzzle_fr.x * facing, muzzle_fr.y)
 	rig.flash = muzzle_light.energy
 	rig.queue_redraw()
-	muzzle_pos = global_position + rig.gun_to
-	flashlight.position = rig.gun_to - aim * 4.0
+	var gun_w := rig.transform * rig.gun_to
+	muzzle_pos = global_position + gun_w
+	flashlight.position = gun_w - aim * 4.0
 	flashlight.rotation = aim.angle()
-	muzzle_light.position = rig.gun_to + aim * 6.0
+	flashlight.enabled = not rig.slung
+	muzzle_light.position = gun_w + aim * 6.0
+
+## Arms wrapped round the shins in a tuck.
+func _tuck_arms(p: Pose) -> void:
+	p.ik = false
+	for k in 2:
+		var a := SkeletonDef.R_ARM + 3 * k
+		var shin := SkeletonDef.R_SHIN + 3 * k
+		p.rot[a] = p.rot[SkeletonDef.CHEST] - 1.9
+		p.rot[a + 1] = p.rot[shin] - 0.6
+		p.rot[a + 2] = p.rot[a + 1]
 
 func _shoot() -> void:
 	# do not spawn bullets inside walls: trace from shoulder to muzzle first;
 	# point blank: an enemy between shoulder and muzzle is shot from the shoulder
-	_q.from = global_position + SHOULDER
+	_q.from = global_position + rig.transform * rig.pose.pos[SkeletonDef.R_ARM]
 	_q.to = muzzle_pos
 	_q.collision_mask = Game.LAYER_WORLD | Game.LAYER_ENEMY
 	var hit := get_world_2d().direct_space_state.intersect_ray(_q)
@@ -287,7 +650,13 @@ func _shoot() -> void:
 	else:
 		b.position = hit["position"] - aim * 2.0
 	b.exclude.append(get_rid())
+	if is_instance_valid(_swing):
+		b.exclude.append(_swing.get_rid())
 	Game.fx_root.add_child(b)
 	recoil = 1.0
 	muzzle_light.energy = 2.2
-	velocity.x -= aim.x * Bullet.MASS * Bullet.MUZZLE_V / SkeletonDef.BODY_MASS * PPM   # real (tiny) recoil momentum
+	var kick := -aim * Bullet.MASS * Bullet.MUZZLE_V * PPM   # real (tiny) recoil momentum
+	if is_instance_valid(_swing):
+		_swing.apply_central_impulse(kick)
+	else:
+		velocity.x += kick.x / SkeletonDef.BODY_MASS
