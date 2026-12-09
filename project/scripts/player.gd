@@ -2,30 +2,40 @@ class_name Player
 extends CharacterBody2D
 ## Player: CharacterBody2D with an articulated side-profile rig (same
 ## SkeletonDef proportions as the enemies), rifle + flashlight that follow the
-## aim, procedural gait, physical bullets.
+## aim, physical bullets. Walking uses the procedural gait; running, the running
+## jump and both landings use motion capture (MocapData, CMU database).
 
 const H := SkeletonDef.H
 const PPM := SkeletonDef.PPM
-const MAX_SPEED := 2.6 * PPM          # brisk walk / jog (m/s -> px/s)
+const MAX_SPEED := 2.6 * PPM          # brisk walk (m/s -> px/s)
+const RUN_SPEED := 4.5 * PPM          # run; mocap stride 2.64 m -> ~1.7 strides/s
 const ACCEL := 9.0 * PPM
+const STOP_DECEL := 14.0 * PPM        # braking while landing a jump to a stop
 const JUMP_V := 5.0 * PPM             # ~1.3 m jump
 const FIRE_INTERVAL := 0.1            # 600 rpm
-const MUZZLE_SPEED := 2600.0          # gameplay speed (real rifle ~900 m/s) so tracers are visible
 const GUN_LEN := 0.5 * H
 const SHOULDER := Vector2(0, -0.8 * H)
+const FADE := 0.12                    # s cross-fade between animation states
+enum { GROUND, LEAP, LAND_RUN, LAND_STOP }
 
 var facing := 1.0
 var aim := Vector2.RIGHT
 var phase := 0.0
+var run_phase := 0.0
+var run_w := 0.0
 var amp := 0.0
 var fire_cd := 0.0
 var recoil := 0.0
 var air_t := 0.0
 var coyote := 0.0
+var state := GROUND
+var state_t := 0.0
+var stop_w := 0.0                     # leap: blend towards the run>jump>stop flight
 var jump_was_up := false
 var kills := 0
 var autotest := false   # demo/QA bot: walks to the nearest enemy and shoots it
 var muzzle_pos := Vector2.ZERO
+var cam_focus := Vector2.INF   # QA lab: fixed camera offset
 
 var rig := PlayerRig.new()
 var cam := Camera2D.new()
@@ -36,6 +46,8 @@ var _move := 0.0
 var _aim_in := Vector2.ZERO
 var _fire := false
 var _jump := false
+var _run := false
+var _q := PhysicsRayQueryParameters2D.new()
 
 func _ready() -> void:
 	Game.player = self
@@ -43,6 +55,7 @@ func _ready() -> void:
 	collision_mask = Game.LAYER_WORLD | Game.LAYER_PROP
 	floor_snap_length = 8.0
 	floor_max_angle = deg_to_rad(50)
+	_q.collision_mask = Game.LAYER_WORLD
 	var cs := CollisionShape2D.new()
 	var cap := CapsuleShape2D.new()
 	cap.radius = 0.06 * H
@@ -85,14 +98,20 @@ func _light(l: PointLight2D, tex: Texture2D, scale_: float, col: Color, energy: 
 
 func _read_input() -> void:
 	var hud := Game.hud
-	_move = hud.move.x
-	_aim_in = hud.aim
+	_move = hud.move
+	_aim_in = Vector2.ZERO
+	if hud.tap:   # tap-to-aim overrides the stick
+		_aim_in = (get_canvas_transform().affine_inverse() * hud.tap_pos - global_position - SHOULDER).normalized()
+	elif hud.stick.length() > 0.3:
+		_aim_in = hud.stick.normalized()
 	_fire = hud.firing
-	_jump = hud.move.y < -0.65
+	_jump = hud.jump
+	_run = hud.running
 	var kx := float(Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT)) \
 		- float(Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT))
 	if kx != 0.0:
 		_move = kx
+		_run = _run or Input.is_physical_key_pressed(KEY_SHIFT)
 	_jump = _jump or Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_SPACE) or Input.is_physical_key_pressed(KEY_UP)
 	if hud.mouse_active:
 		_aim_in = (get_global_mouse_position() - global_position - SHOULDER).normalized()
@@ -111,9 +130,13 @@ func _autopilot() -> void:
 			best = e
 	if best:
 		var tgt := best.parts[SkeletonDef.HEAD if randf() < 0.3 else SkeletonDef.CHEST].global_position
+		_q.from = global_position + SHOULDER
+		_q.to = tgt
+		var seen := get_world_2d().direct_space_state.intersect_ray(_q).is_empty()
 		_aim_in = (tgt - global_position - SHOULDER).normalized()
-		_move = signf(best.root_pos.x - global_position.x) if bd > 380.0 else 0.0
-		_fire = bd < 700.0
+		_move = signf(best.root_pos.x - global_position.x) if bd > 380.0 or not seen else 0.0
+		_fire = bd < 700.0 and seen
+		_run = bd > 900.0
 		if _move != 0.0 and is_on_wall():
 			_jump = not jump_was_up
 
@@ -125,8 +148,11 @@ func _physics_process(delta: float) -> void:
 		aim = Vector2(signf(_move), aim.y * 0.9).normalized()
 	if absf(aim.x) > 0.05:
 		facing = signf(aim.x)
-	velocity.x = move_toward(velocity.x, clampf(_move, -1.0, 1.0) * MAX_SPEED, ACCEL * delta)
-	if is_on_floor():
+	var running := _run and _move * facing > 0.2 and state != LAND_STOP
+	var target := 0.0 if state == LAND_STOP else clampf(_move, -1.0, 1.0) * (RUN_SPEED if running else MAX_SPEED)
+	velocity.x = move_toward(velocity.x, target, (STOP_DECEL if state == LAND_STOP else ACCEL) * delta)
+	var grounded := is_on_floor()
+	if grounded:
 		coyote = 0.12
 		air_t = 0.0
 	else:
@@ -136,6 +162,10 @@ func _physics_process(delta: float) -> void:
 	if _jump and not jump_was_up and coyote > 0.0:
 		velocity.y = -JUMP_V
 		coyote = 0.0
+		_event("jump leap=%s" % (run_w > 0.5))
+		if run_w > 0.5:   # running jump: mocap leap
+			_set_state(LEAP)
+			stop_w = 0.0
 	jump_was_up = _jump
 	move_and_slide()
 	for i in get_slide_collision_count():   # push loose props
@@ -143,20 +173,58 @@ func _physics_process(delta: float) -> void:
 		var rb := c.get_collider() as RigidBody2D
 		if rb:
 			rb.apply_central_impulse(-c.get_normal() * 20.0)
-	# gait
-	var spd := absf(velocity.x)
-	amp = lerpf(amp, clampf(spd / (1.6 * PPM), 0.0, 1.25), clampf(delta * 8.0, 0.0, 1.0))
-	phase += velocity.x * facing * delta / lerpf(0.7 * H, 1.2 * H, clampf(spd / MAX_SPEED, 0.0, 1.0))
+	_animate(delta, running)
 	fire_cd -= delta
 	recoil = move_toward(recoil, 0.0, delta * 6.0)
-	_update_rig()
+	_update_rig(delta)
 	if _fire and fire_cd <= 0.0:
+		if fire_cd < -0.3:
+			_event("fire")
 		fire_cd = FIRE_INTERVAL
 		_shoot()
 	muzzle_light.energy = move_toward(muzzle_light.energy, 0.0, delta * 30.0)
-	cam.offset = cam.offset.lerp(aim * 90.0, clampf(delta * 3.0, 0.0, 1.0))
+	cam.offset = cam_focus if cam_focus.is_finite() else cam.offset.lerp(aim * 90.0, clampf(delta * 3.0, 0.0, 1.0))
 
-func _update_rig() -> void:
+## QA log line (?status only).
+func _event(what: String) -> void:
+	if Game.main._status:
+		print("[event] ", what, " pos=", global_position.round(), " aim=", aim, " vx=", roundi(velocity.x))
+
+func _set_state(s: int) -> void:
+	if s != GROUND:
+		_event("state %s" % ["GROUND", "LEAP", "LAND_RUN", "LAND_STOP"][s])
+	state = s
+	state_t = 0.0
+	rig.pose.fade(FADE)
+
+## Gait phases and the GROUND / LEAP / LAND state machine.
+func _animate(delta: float, running: bool) -> void:
+	var spd := absf(velocity.x)
+	state_t += delta
+	amp = lerpf(amp, clampf(spd / (1.6 * PPM), 0.0, 1.25), clampf(delta * 8.0, 0.0, 1.0))
+	phase += velocity.x * facing * delta / lerpf(0.7 * H, 1.2 * H, clampf(spd / MAX_SPEED, 0.0, 1.0))
+	var was := run_w
+	run_w = move_toward(run_w, 1.0 if running and is_on_floor() else 0.0, delta * 5.0)
+	if was == 0.0 and run_w > 0.0:
+		run_phase = fposmod(phase, 1.0)   # both cycles start at right heel strike
+		_event("run")
+	run_phase += spd * delta / (MocapData.RUN_STRIDE * H)
+	match state:
+		LEAP:
+			stop_w = move_toward(stop_w, 0.0 if _run else 1.0, delta * 4.0)
+			if is_on_floor() and state_t > 0.1:
+				_set_state(LAND_RUN if _run else LAND_STOP)
+		LAND_RUN:
+			if state_t >= MocapData.LEAP_LAND_TIME:
+				run_phase = MocapData.RUN_EXIT_PHASE
+				run_w = 1.0
+				_set_state(GROUND)
+		LAND_STOP:
+			if state_t >= MocapData.STOP_LAND_TIME:
+				run_w = 0.0
+				_set_state(GROUND)
+
+func _update_rig(delta: float) -> void:
 	var aim_r := Vector2(aim.x * facing, aim.y)      # aim in facing-right space
 	var down := Vector2(-aim_r.y, aim_r.x)
 	var stock := Vector2(0.0, -0.012 * H) - aim_r * recoil * 0.03 * H
@@ -169,7 +237,26 @@ func _update_rig() -> void:
 	p.air_t = clampf(air_t * 3.0, 0.0, 1.0)
 	p.lean = aim_r.y * 0.12
 	p.head = aim_r.y * 0.35
-	p.walk(phase, amp, facing)
+	p.walk_angles(phase, amp)
+	p.lift_w = 0.0
+	match state:
+		GROUND:
+			if run_w > 0.0:
+				p.lift = p.clip(MocapData.RUN, run_phase, true, run_w)
+				p.lift_w = run_w
+		LEAP:   # flight progress from the vertical velocity: take-off -> apex -> touchdown
+			var u := clampf((velocity.y + JUMP_V) / (2.0 * JUMP_V), 0.0, 1.0)
+			p.lift = p.clip(MocapData.LEAP_AIR, u, false, 1.0)
+			if stop_w > 0.0:
+				p.lift = lerpf(p.lift, p.clip(MocapData.STOP_AIR, u, false, stop_w), stop_w)
+			p.lift_w = 1.0
+		LAND_RUN:
+			p.lift = p.clip(MocapData.LEAP_LAND, state_t / MocapData.LEAP_LAND_TIME, false, 1.0)
+			p.lift_w = 1.0
+		LAND_STOP:
+			p.lift = p.clip(MocapData.STOP_LAND, state_t / MocapData.STOP_LAND_TIME, false, 1.0)
+			p.lift_w = 1.0
+	p.finish(facing, delta)
 	var sh := p.pos[SkeletonDef.R_ARM]
 	var stock_fr := Vector2(sh.x * facing, sh.y) + stock
 	var muzzle_fr := stock_fr + aim_r * GUN_LEN
@@ -184,14 +271,23 @@ func _update_rig() -> void:
 	muzzle_light.position = rig.gun_to + aim * 6.0
 
 func _shoot() -> void:
-	# do not spawn bullets inside walls: trace from shoulder to muzzle first
-	var q := PhysicsRayQueryParameters2D.create(global_position + SHOULDER, muzzle_pos, Game.LAYER_WORLD)
-	var hit := get_world_2d().direct_space_state.intersect_ray(q)
+	# do not spawn bullets inside walls: trace from shoulder to muzzle first;
+	# point blank: an enemy between shoulder and muzzle is shot from the shoulder
+	_q.from = global_position + SHOULDER
+	_q.to = muzzle_pos
+	_q.collision_mask = Game.LAYER_WORLD | Game.LAYER_ENEMY
+	var hit := get_world_2d().direct_space_state.intersect_ray(_q)
+	_q.collision_mask = Game.LAYER_WORLD
 	var b := Bullet.new()
-	b.velocity = aim.rotated(randf_range(-0.012, 0.012)) * MUZZLE_SPEED
-	b.position = muzzle_pos if hit.is_empty() else hit["position"] - aim * 2.0
+	b.velocity = aim.rotated(randf_range(-0.012, 0.012)) * Bullet.SPEED
+	if hit.is_empty():
+		b.position = muzzle_pos
+	elif hit["collider"] is BodyPart:
+		b.position = _q.from
+	else:
+		b.position = hit["position"] - aim * 2.0
 	b.exclude.append(get_rid())
 	Game.fx_root.add_child(b)
 	recoil = 1.0
 	muzzle_light.energy = 2.2
-	velocity.x -= aim.x * 12.0
+	velocity.x -= aim.x * Bullet.MASS * Bullet.MUZZLE_V / SkeletonDef.BODY_MASS * PPM   # real (tiny) recoil momentum

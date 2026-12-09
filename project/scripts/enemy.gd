@@ -1,40 +1,71 @@
 class_name Enemy
 extends Node2D
-## Humanoid enemy built from 16 BodyPart RigidBody2Ds (SkeletonDef).
-## Alive: parts are frozen-kinematic and driven by the procedural gait (FK).
-## Dead: parts are unfrozen, PinJoint2Ds are created at the anatomical joints
-## and per-joint angular limits are enforced here (PinJoint2D has no relative
-## rotation limit, so it is done as a velocity-level constraint).
+## Humanoid enemy built from 16 BodyPart RigidBody2Ds (SkeletonDef), plus any
+## pieces split off by fractures / amputations.
+## Alive: parts are frozen-kinematic and driven by the procedural gait (FK) with
+## hit-reaction springs layered on top. Parts cut loose from that chain (a broken
+## arm, everything after death) are dynamic, held by PinJoint2Ds whose angular
+## limits are enforced here (PinJoint2D has no relative rotation limit, so it is
+## done as a velocity-level constraint).
 
 const S := preload("res://scripts/skeleton_def.gd")
 const WALK_SPEED := 1.25 * S.PPM     # m/s -> px/s
+const DMG_PER_J := 0.03              # health per joule deposited in the body (x HEALTH_MULT)
 const HEALTH_MULT := {"head": 5.0, "chest": 1.4, "abdomen": 1.15, "pelvis": 1.0,
 	"upperarm": 0.45, "forearm": 0.35, "hand": 0.25, "thigh": 0.6, "shin": 0.45, "foot": 0.3}
+## Living hit reaction. The real momentum of a 4 g bullet barely moves a limb
+## (~1 rad/s on the chest, ~0.02 m/s on the whole body); the visible flinch is the
+## neuromuscular startle/balance response, modelled as damped angular springs per
+## segment kicked by the real angular impulse (scaled by REACT_GAIN on the trunk
+## and head; limbs get the real value).
+const REACT_GAIN := 4.0
+const REACT_K := 120.0               # 1/s^2 spring stiffness
+const REACT_C := 14.0                # 1/s damping
+const REACT_MAX := 0.8               # rad
+const REACT_W_MAX := 8.0             # rad/s
+const STEP_BACK := 0.6 * S.PPM       # reflexive step away from the hit (px/s)
+## On a lethal hit the body loses postural tone while the upper body keeps moving
+## away from the shot; this documented shove (m/s on the trunk + head) adds the
+## "falls back a bit" on top of the real bullet momentum.
+const DEATH_SHOVE := 0.7 * S.PPM
+const BROKEN_LIMIT := 2.6            # rad either way: a fractured bone flops
 const SKINS := [Color(0.78, 0.6, 0.5), Color(0.6, 0.43, 0.32), Color(0.45, 0.3, 0.22), Color(0.85, 0.7, 0.6)]
 const SHIRTS := [Color(0.3, 0.33, 0.2), Color(0.35, 0.3, 0.22), Color(0.22, 0.25, 0.28), Color(0.4, 0.12, 0.1)]
 
 ## Ragdoll joint: pin + angular limits; rel/prev track the unwrapped relative angle.
+## la = anchor in a's facing-right local frame; at = its axial coordinate in a.
 class Joint:
 	var pin: PinJoint2D
 	var a: BodyPart
 	var b: BodyPart
+	var la: Vector2
 	var lo: float
 	var hi: float
+	var hinge: bool
 	var rel: float
 	var prev: float
+	func at() -> float:
+		return a.axial(la)
 
 var root_pos := Vector2.ZERO     # ground point under the hips
 var facing := -1.0
 var phase := 0.0
 var amp := 0.0
 var alive := true
+var ai := true
 var health := 100.0
 var stagger := 0.0
 var kb := 0.0
 var vy := 0.0
 var dead_time := 0.0
-var parts: Array[BodyPart] = []
+var heart_t := 0.0               # >0: heart torn, seconds until collapse
+var guts := 0                    # intestine ropes spilled
+var parts: Array[BodyPart] = []  # proximal part of each segment
+var tip: Array[BodyPart] = []    # distal-most piece of each segment (children pin to it)
+var pieces: Array[BodyPart] = [] # extra pieces from splits
 var joints: Array[Joint] = []
+var _linked := PackedByteArray()
+var _react_w := PackedFloat32Array()
 var _pose := Pose.new()
 var _prev: Array[Transform2D] = []
 var _lin := PackedVector2Array()
@@ -54,9 +85,13 @@ func _ready() -> void:
 		p.setup(i, self, palette)
 		add_child(p)
 		parts.append(p)
-	_prev.resize(S.COUNT)
-	_lin.resize(S.COUNT)
+	tip = parts.duplicate()
+	_pose.react.resize(S.COUNT)
+	_react_w.resize(S.COUNT)
 	_ang.resize(S.COUNT)
+	_lin.resize(S.COUNT)
+	_linked.resize(S.COUNT)
+	_prev.resize(S.COUNT)
 	_ray.collision_mask = Game.LAYER_WORLD
 	phase = randf()
 	_apply_pose(0.0)
@@ -64,19 +99,27 @@ func _ready() -> void:
 func _physics_process(delta: float) -> void:
 	if alive:
 		_think(delta)
+		_react_step(delta)
 		_apply_pose(delta)
+		if heart_t > 0.0:
+			heart_t -= delta
+			if heart_t <= 0.0:
+				die(null, Vector2.ZERO, Vector2.ZERO)
 	else:
 		dead_time += delta
-		_enforce_limits()
+	_enforce_limits()
+
+func heart_beating() -> bool:
+	return alive or dead_time < 4.0
 
 func _think(delta: float) -> void:
 	var space := get_world_2d().direct_space_state
 	var target_speed := 0.0
 	var pl := Game.player
-	if pl:
+	if pl and ai:
 		var d := pl.global_position - root_pos
 		if absf(d.x) < 950.0 and absf(d.y) < 220.0 and absf(d.x) > 55.0:
-			facing = signf(d.x)
+			_set_facing(signf(d.x))
 			# walk unless blocked by a wall or a ledge
 			if not _cast(space, Vector2(0, -40), Vector2(facing * 28.0, -40)) and _cast(space, Vector2(facing * 30.0, -10), Vector2(facing * 30.0, 70)):
 				target_speed = WALK_SPEED
@@ -109,126 +152,316 @@ func _cast(space: PhysicsDirectSpaceState2D, a: Vector2, b: Vector2) -> bool:
 	_hit_y = hit["position"].y
 	return true
 
+func _react_step(delta: float) -> void:
+	for i in S.COUNT:
+		var th := _pose.react[i]
+		_react_w[i] += (-REACT_K * th - REACT_C * _react_w[i]) * delta
+		_pose.react[i] = clampf(th + _react_w[i] * delta, -REACT_MAX, REACT_MAX)
+
 func _apply_pose(delta: float) -> void:
-	_pose.lean = -stagger
 	_pose.breath = sin(_breath * 1.6) * 0.02
 	_pose.walk(phase, amp, facing)
 	for i in S.COUNT:
-		var wt := Transform2D(_pose.rot[i], root_pos + _pose.pos[i])
+		var p := parts[i]
+		if not p.driven:
+			continue
+		p.set_facing(facing)
+		p.place(Transform2D(_pose.rot[i], root_pos + _pose.pos[i]))
+		var bt := p.global_transform
 		if delta > 0.0:
-			_lin[i] = (wt.origin - _prev[i].origin) / delta
-			_ang[i] = wrapf(wt.get_rotation() - _prev[i].get_rotation(), -PI, PI) / delta
-		_prev[i] = wt
-		parts[i].set_facing(facing)
-		parts[i].global_transform = wt
+			_lin[i] = (bt.origin - _prev[i].origin) / delta
+			_ang[i] = wrapf(bt.get_rotation() - _prev[i].get_rotation(), -PI, PI) / delta
+		_prev[i] = bt
 
-## Called by bullets. Returns the take_hit info dictionary.
-func on_part_hit(part: BodyPart, point: Vector2, dir: Vector2, power: float) -> Dictionary:
-	var info := part.take_hit(point, dir, power)
-	if Game.player.autotest and OS.is_debug_build():
-		print("[autotest] hit ", part.name, " len=", snappedf(info["length"], 0.1), " broke=", info["broke"], " hp=", part.state["hp"])
+## Turning around while a broken limb dangles: mirror the loose pieces about the
+## body and rebuild their pins (PinJoint2D anchors are fixed at creation).
+func _set_facing(f: float) -> void:
+	if f == facing:
+		return
+	facing = f
+	var loose := false
+	for p in _all_parts():
+		if not p.driven and p.attached:
+			loose = true
+			var t := p.global_transform
+			p.set_facing(f)
+			p.global_transform = Transform2D(-t.get_rotation(), Vector2(2.0 * root_pos.x - t.origin.x, t.origin.y))
+	if loose:
+		_apply_pose(0.0)
+		for j in joints:
+			_pin(j)
+
+func _all_parts() -> Array[BodyPart]:
+	var all := parts.duplicate()
+	all.append_array(pieces)
+	return all
+
+## Called by bullets (vel in px/s). Returns BodyPart.take_hit's info.
+func on_part_hit(part: BodyPart, point: Vector2, vel: Vector2) -> Dictionary:
+	var info := part.take_hit(point, vel)
+	var dir := vel.normalized()
+	var exited: bool = not info["stopped"]
+	var exit_p: Vector2 = info["exit"]
+	var organs: int = info["organs"]
 	var blood := Game.blood
 	# entry: small back-spatter; exit: bigger spray along travel direction
 	blood.spray(point, -dir.rotated(randf_range(-0.4, 0.4)), 0.35, 4)
-	if info["length"] > 2.0:
-		blood.spray(info["exit"], dir, 1.0, 16)
-		blood.add_bleeder(part, info["exit"], dir.rotated(randf_range(-0.6, 0.6)), 14.0, 4.0)
 	blood.add_bleeder(part, point, -dir, 8.0, 3.0)
-	if alive:
-		health -= power * 0.0115 * HEALTH_MULT[part.kind]
-		kb += dir.x * 70.0
-		stagger = 0.35
-		if health <= 0.0 or (info["broke"] and (part.kind == "head" or S.is_limb(part.idx))):
-			die(part, dir, power)
-	else:
-		part.apply_central_impulse(dir * power * 0.12)
-	if info["broke"] and part.idx != S.HIPS and part.idx != S.SPINE and part.idx != S.CHEST:
-		sever.call_deferred(part, dir)
+	if exited:
+		blood.spray(exit_p, dir, 1.0, 16)
+		blood.add_bleeder(part, exit_p, dir.rotated(randf_range(-0.6, 0.6)), 14.0, 4.0)
+	if organs & (1 << Anatomy.BRAIN):
+		blood.add_bleeder(part, point, Vector2.DOWN, 5.0, 9.0, Blood.BRAIN, 0.25)
+		if exited:   # brain matter sprays out along the bullet, then oozes
+			blood.spray(exit_p, dir, 1.0, 14, Blood.BRAIN)
+			blood.add_bleeder(part, exit_p, dir, 6.0, 10.0, Blood.BRAIN, 0.3)
+	if organs & (1 << Anatomy.HEART):
+		blood.spray(exit_p if exited else point, dir if exited else -dir, 1.0, 18)
+		blood.add_bleeder(part, point, -dir, 32.0, 9.0, Blood.BLOOD, 2.4, self)
+		if exited:
+			blood.add_bleeder(part, exit_p, dir, 36.0, 9.0, Blood.BLOOD, 2.6, self)
+	if organs & (1 << Anatomy.LUNG):
+		blood.spray(exit_p if exited else point, dir, 0.6, 8, Blood.FROTH)
+		blood.add_bleeder(part, point, -dir, 10.0, 7.0, Blood.FROTH, 0.6)
+		if exited:
+			blood.add_bleeder(part, exit_p, dir, 12.0, 7.0, Blood.FROTH, 0.7)
+	if organs & (1 << Anatomy.GUT) and guts < 2 and (info["channel"] or Game.roll("spill", 0.5)):
+		if Game.gore.spill(part, exit_p if exited else point, dir):
+			guts += 1
+	var collapse := false
+	for bh in info["bones"]:
+		var lp: Vector2 = bh[0]
+		Game.gore.fragments(part.seg_global(lp), (info["vel"] as Vector2).normalized() if exited else -dir,
+			10 if info["shatter"] else 3, info["shatter"])
+		var axial_bone: bool = bh[1] == (1 if part.kind == "head" else 0)
+		if axial_bone and part.kind in Anatomy.SPLITTABLE:
+			_fracture.call_deferred(part, part.axial(lp), info["channel"], dir)
+		collapse = collapse or part.kind in ["pelvis", "thigh", "shin"]
+	if info["spine"] or organs & (1 << Anatomy.BRAIN):
+		collapse = true
+	_check_sever(part, dir)
+	if alive and part.attached:
+		health -= float(info["energy"]) * DMG_PER_J * HEALTH_MULT[part.kind]
+		if organs & (1 << Anatomy.HEART) and heart_t <= 0.0:
+			heart_t = randf_range(0.6, 1.5)   # seconds of consciousness after a torn heart
+		var j: Vector2 = (vel - (info["vel"] as Vector2)) * Bullet.MASS * Bullet.IMPACT_GAIN
+		if collapse or health <= 0.0:
+			die(part, point, j)
+		else:
+			_flinch(part, point, j)
+	if OS.is_debug_build() and (Game.player.autotest or Game.flag("lab")):
+		print("[autotest] hit ", part.name, " E=", roundi(info["energy"]), "J exit=", exited, " channel=", info["channel"],
+			" bones=", info["bones"].size(), " shatter=", info["shatter"], " organs=", organs, " hp=", roundi(health))
 	return info
 
-func die(hit_part: BodyPart, dir: Vector2, power: float) -> void:
+## Living hit reaction: angular impulse r x J on the segment (I = m L^2 / 3 about
+## its joint), 30% passed to the parent, plus a reflexive step back.
+func _flinch(part: BodyPart, point: Vector2, j: Vector2) -> void:
+	var i := part.idx
+	var r := point - part.seg_global(Vector2.ZERO)
+	var len := maxf(8.0, float(S.SEG[i][4]) * S.H)
+	var gain := 1.0 if S.is_limb(i) else REACT_GAIN   # limbs: real angular impulse; trunk/head: + startle flinch
+	var dw := clampf(r.cross(j) / (S.mass(i) * len * len / 3.0) * gain, -REACT_W_MAX, REACT_W_MAX) * facing   # world -> rig sense
+	_react_w[i] += dw
+	if i > 0:
+		_react_w[S.PARENT[i]] += dw * 0.3   # the joint passes some of it to the parent
+	kb += signf(j.x) * STEP_BACK
+	stagger = 0.35
+
+func die(hit_part: BodyPart, point: Vector2, j: Vector2) -> void:
 	if not alive:
 		return
 	alive = false
-	for i in S.COUNT:
-		var p := parts[i]
-		p.freeze = false
-		p.linear_velocity = _lin[i] + Vector2(kb, 0)
-		p.angular_velocity = _ang[i]
+	for p in _all_parts():
+		if p.driven:
+			_release(p)
 	for i in range(1, S.COUNT):
-		var lim: Vector2 = S.SEG[i][5] * (PI / 180.0)
-		var j := Joint.new()
-		j.a = parts[S.PARENT[i]]
-		j.b = parts[i]
-		j.lo = lim.x if facing > 0.0 else -lim.y
-		j.hi = lim.y if facing > 0.0 else -lim.x
-		j.prev = j.b.global_rotation - j.a.global_rotation
-		j.rel = wrapf(j.prev, -PI, PI)
-		j.pin = PinJoint2D.new()
-		j.pin.name = "J_" + S.SEG[i][2]
-		j.pin.global_position = j.b.global_position
-		j.pin.disable_collision = true
-		add_child(j.pin)
-		j.pin.node_a = j.pin.get_path_to(j.a)
-		j.pin.node_b = j.pin.get_path_to(j.b)
-		joints.append(j)
+		_link(i)
 	if hit_part:
-		hit_part.apply_impulse(dir * power * 0.18)
-		parts[S.CHEST].apply_central_impulse(dir * power * 0.25)   # the whole body gets a share
+		hit_part.apply_impulse(j, point - hit_part.global_position)   # the real bullet momentum
+		var away := Vector2(signf(j.x), 0.0)
+		for i in [S.CHEST, S.HEAD, S.SPINE]:
+			parts[i].apply_central_impulse(away * DEATH_SHOVE * parts[i].mass)
 	Game.main.on_enemy_killed(self)
 
-func sever(part: BodyPart, dir: Vector2) -> void:
-	if part.severed:
+## Hands a driven part to physics with its animated velocity.
+func _release(p: BodyPart) -> void:
+	p.driven = false
+	p.freeze = false
+	p.linear_velocity = _lin[p.idx] + Vector2(kb, 0.0)
+	p.angular_velocity = _ang[p.idx]
+
+## Pins segment i to the distal piece of its parent (once).
+func _link(i: int) -> void:
+	if _linked[i]:
 		return
-	for k in joints.size():
+	_linked[i] = 1
+	var lim: Vector2 = S.SEG[i][5] * (PI / 180.0)
+	_joint(tip[S.PARENT[i]], parts[i], S.OFF[i], lim.x, lim.y, false)
+
+func _joint(a: BodyPart, b: BodyPart, la: Vector2, lo: float, hi: float, hinge: bool) -> Joint:
+	var j := Joint.new()
+	j.a = a
+	j.b = b
+	j.la = la
+	j.lo = lo
+	j.hi = hi
+	j.hinge = hinge
+	_pin(j)
+	joints.append(j)
+	return j
+
+func _pin(j: Joint) -> void:
+	if j.pin:
+		j.pin.queue_free()
+	j.prev = j.b.global_rotation - j.a.global_rotation
+	j.rel = wrapf(j.prev, -PI, PI)
+	j.pin = PinJoint2D.new()
+	j.pin.global_position = j.a.seg_global(j.la)
+	j.pin.disable_collision = true
+	add_child(j.pin)
+	j.pin.node_a = j.pin.get_path_to(j.a)
+	j.pin.node_b = j.pin.get_path_to(j.b)
+
+## Bone broken at axial s of part: split the segment there. The distal piece
+## hangs on a floppy hinge (broken bone), or falls free when the flesh is
+## destroyed across the whole cut (amputation / decapitation).
+func _fracture(part: BodyPart, s: float, channel: bool, dir: Vector2) -> void:
+	if not is_instance_valid(part):
+		return
+	var length := float(S.SEG[part.idx][4]) * S.H
+	if s <= maxf(part.lo, 0.0) + 2.5 or s >= minf(part.hi, length) - 2.5:
+		return   # too close to a joint or an existing cut: just a crack
+	if not Game.gore.claim_piece():
+		return
+	var piece := part.split(s)
+	piece.name = "%s_piece" % part.name
+	add_child(piece)
+	piece.place(part.seg_xform())
+	piece.linear_velocity = _lin[part.idx] if part.driven else part.linear_velocity
+	piece.angular_velocity = _ang[part.idx] if part.driven else part.angular_velocity
+	pieces.append(piece)
+	Game.gore.track_piece(piece)
+	_prev[part.idx] = part.global_transform   # its centroid moved: no fake velocity spike
+	for j in joints:   # joints beyond the cut now hold the new piece; the rest re-anchor (part's centroid moved)
+		if j.a == part and j.at() > s:
+			j.a = piece
+		if j.a == piece or j.a == part or j.b == part:
+			_pin(j)
+	if tip[part.idx] == part:
+		tip[part.idx] = piece
+	var la := Vector2(0.0, s * part.axis)
+	_joint(part, piece, la, -BROKEN_LIMIT, BROKEN_LIMIT, true)
+	piece.attached = part.attached
+	if part.kind == "head" and alive:
+		die(part, piece.global_position, Vector2.ZERO)
+	# everything distal of the break is no longer animated
+	var sub := PackedByteArray()
+	sub.resize(S.COUNT)
+	sub[part.idx] = 1
+	for i in range(part.idx + 1, S.COUNT):
+		if sub[S.PARENT[i]]:
+			sub[i] = 1
+			parts[i].attached = piece.attached
+			if parts[i].driven:
+				_release(parts[i])
+			_link(i)
+	if channel and part.cut_across(s):
+		_check_sever(part, dir)
+
+## Severs any broken joint of part whose cut is crossed by a torn channel.
+func _check_sever(part: BodyPart, dir: Vector2) -> void:
+	for k in range(joints.size() - 1, -1, -1):
 		var j := joints[k]
-		if j.b == part:
-			part.severed = true
-			var stump := j.pin.global_position
-			j.pin.queue_free()
+		if not j.hinge or (j.a != part and j.b != part):
+			continue
+		var s := j.at()
+		if not j.a.cut_across(s) and not j.b.cut_across(j.b.lo):
+			continue
+		var stump := j.a.seg_global(j.la)
+		j.pin.queue_free()
+		joints.remove_at(k)
+		_detach(j.b)
+		Game.blood.spray(stump, dir.rotated(-0.5), 1.0, 22)
+		Game.blood.add_bleeder(j.a, stump, (stump - j.a.global_position).normalized(), 26.0, 6.0)
+		Game.blood.add_bleeder(j.b, stump, (stump - j.b.global_position).normalized(), 18.0, 3.0)
+		j.b.apply_central_impulse(dir * 0.5 * S.PPM * j.b.mass)
+		if j.b.kind == "head" and alive:
+			die(j.a, stump, Vector2.ZERO)
+
+## Marks a severed piece and everything still pinned beyond it as detached.
+func _detach(p: BodyPart) -> void:
+	p.attached = false
+	for j in joints:
+		if j.a == p and j.b.attached:
+			_detach(j.b)
+
+## Called by Gore when the global piece cap recycles one of ours.
+func remove_piece(p: BodyPart) -> void:
+	for k in range(joints.size() - 1, -1, -1):
+		if joints[k].a == p or joints[k].b == p:
+			joints[k].pin.queue_free()
 			joints.remove_at(k)
-			Game.blood.spray(stump, dir.rotated(-0.5), 1.0, 22)
-			Game.blood.add_bleeder(j.a, stump, (stump - j.a.global_position).normalized(), 26.0, 6.0)
-			Game.blood.add_bleeder(part, stump, (stump - part.global_position).normalized(), 18.0, 3.0)
-			part.apply_central_impulse(dir * 350.0)
-			return
+	pieces.erase(p)
+	for i in S.COUNT:
+		if tip[i] == p:
+			tip[i] = parts[i]
+	p.queue_free()
 
 func _enforce_limits() -> void:
 	for j in joints:
 		var a := j.a
 		var b := j.b
-		if a.sleeping and b.sleeping:
+		if (a.freeze or a.sleeping) and (b.freeze or b.sleeping):
 			continue
 		# unwrapped relative angle: a limb swung past +-180 deg is still pushed back the short way
 		var now := b.global_rotation - a.global_rotation
 		j.rel += wrapf(now - j.prev, -PI, PI)
 		j.prev = now
+		var lo := j.lo if facing > 0.0 or j.hinge else -j.hi
+		var hi := j.hi if facing > 0.0 or j.hinge else -j.lo
 		var relw := b.angular_velocity - a.angular_velocity
-		var target := relw * 0.94          # passive muscle/ligament damping
+		var target := relw * (0.97 if j.hinge else 0.94)   # passive muscle/ligament damping
 		var err := 0.0
-		if j.rel > j.hi:
-			err = j.rel - j.hi
+		if j.rel > hi:
+			err = j.rel - hi
 			target = minf(target, -err * 14.0)
-		elif j.rel < j.lo:
-			err = j.rel - j.lo
+		elif j.rel < lo:
+			err = j.rel - lo
 			target = maxf(target, -err * 14.0)
 		var dw := target - relw
 		if absf(dw) > 0.0001:
-			var inv := 1.0 / (a.mass + b.mass)
-			b.angular_velocity += dw * a.mass * inv
-			a.angular_velocity -= dw * b.mass * inv
+			# spin both bodies about the joint (not their centres of mass) so the pin is not fought
+			var anchor := a.seg_global(j.la)
+			var wb := dw if a.freeze else dw * a.mass / (a.mass + b.mass)
+			_spin(b, wb, anchor)
+			if not a.freeze:
+				_spin(a, wb - dw, anchor)
 		# position-level projection for large violations: rotate the child about its joint back towards range
 		if absf(err) > 0.15:
+			var lb := _anchor_b(j)
+			var pa := b.seg_global(lb)
 			b.global_rotation -= err * 0.3
+			b.global_position += pa - b.seg_global(lb)
 			j.rel -= err * 0.3
 			j.prev -= err * 0.3
+
+## Adds angular velocity dw to body b about world point p (keeps p's velocity).
+static func _spin(b: RigidBody2D, dw: float, p: Vector2) -> void:
+	var r := p - b.global_position
+	b.angular_velocity += dw
+	b.linear_velocity += Vector2(dw * r.y, -dw * r.x)
 
 ## QA helper: worst joint separation (px) and worst limit violation (deg).
 func joint_report() -> Vector2:
 	var sep := 0.0
 	var viol := 0.0
 	for j in joints:
-		var off := S.OFF[j.b.idx]
-		sep = maxf(sep, (j.a.global_transform * Vector2(off.x * facing, off.y)).distance_to(j.b.global_position))
-		viol = maxf(viol, maxf(j.rel - j.hi, j.lo - j.rel))
+		var lo := j.lo if facing > 0.0 or j.hinge else -j.hi
+		var hi := j.hi if facing > 0.0 or j.hinge else -j.lo
+		sep = maxf(sep, j.a.seg_global(j.la).distance_to(j.b.seg_global(_anchor_b(j))))
+		viol = maxf(viol, maxf(j.rel - hi, lo - j.rel))
 	return Vector2(sep, rad_to_deg(viol))
+
+static func _anchor_b(j: Joint) -> Vector2:
+	return Vector2(0.0, j.b.lo * j.b.axis) if j.hinge else Vector2.ZERO

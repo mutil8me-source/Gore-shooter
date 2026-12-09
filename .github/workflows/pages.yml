@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false   # queue: a push to one branch must not cancel the other build
 
 env:
   GODOT_VERSION: 4.7.2-stable

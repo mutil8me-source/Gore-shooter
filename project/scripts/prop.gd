@@ -1,6 +1,6 @@
 class_name Prop
 extends RigidBody2D
-## Physics crate: shows bullet impulse/knockback on loose objects.
+## Physics crate (12 kg): bullets push it with their real momentum (see Bullet).
 
 const SIZE := Vector2(36, 36)
 
@@ -23,5 +23,3 @@ func _draw() -> void:
 	draw_line(r.position, r.end, Color(0.3, 0.2, 0.1), 3.0)
 	draw_line(Vector2(r.position.x, r.end.y), Vector2(r.end.x, r.position.y), Color(0.3, 0.2, 0.1), 3.0)
 
-func bullet_hit(point: Vector2, dir: Vector2, power: float) -> void:
-	apply_impulse(dir * power * 2.0, point - global_position)

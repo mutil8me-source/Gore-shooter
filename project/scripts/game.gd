@@ -6,11 +6,13 @@ const LAYER_WORLD := 1
 const LAYER_PLAYER := 2
 const LAYER_ENEMY := 4
 const LAYER_PROP := 8
+const LAYER_DEBRIS := 16
 const GRAVITY := 9.8 * SkeletonDef.PPM   # px/s^2
 
 static var main: Main
 static var level: Level
 static var blood: Blood
+static var gore: Gore
 static var player: Player
 static var hud: Hud
 static var fx_root: Node2D
@@ -34,6 +36,11 @@ static func arg(name: String) -> String:
 			var kv := t.trim_prefix("--").split("=")
 			_args[kv[0]] = kv[1] if kv.size() > 1 else "1"
 	return _args.get(name, "")
+
+## Random outcome with probability p; QA can force it with ?name=1 / ?name=0.
+static func roll(name: String, p: float) -> bool:
+	var f := arg(name)
+	return f == "1" if f != "" else randf() < p
 
 static func flesh_material() -> PhysicsMaterial:
 	if _flesh == null:

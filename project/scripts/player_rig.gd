@@ -17,7 +17,7 @@ func _draw() -> void:
 		if i == SkeletonDef.R_ARM:
 			_draw_gun()
 		var d: Array = SkeletonDef.SEG[i]
-		BodyDraw.draw_segment(self, d[8], facing, PALETTE, null, 0.6 if d[7] < 0 else 1.0, pose.xform(i))
+		BodyDraw.draw_segment(self, d[8], facing, PALETTE, 0.6 if d[7] < 0 else 1.0, pose.xform(i))
 
 func _draw_gun() -> void:
 	var dir := (gun_to - gun_from).normalized()

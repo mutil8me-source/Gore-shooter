@@ -11,3 +11,4 @@ mocap/sheets/
 mocap/*.pkl
 mocap/__pycache__/
 qa/baseline/
+mocap/index.txt

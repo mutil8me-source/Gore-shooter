@@ -1,33 +1,50 @@
 class_name Hud
 extends CanvasLayer
-## Touch HUD: floating left stick (walk, push up = jump), right aim stick,
-## shoot button in the bottom-right cluster (press = fire, drag from it = aim
-## while firing), restart / auto-fire / fullscreen buttons, FPS counter.
-## Fully multi-touch: every finger is tracked by its touch index.
-## Mouse + keyboard fallback: mouse aims, LMB fires, A/D walk, W/Space jump.
+## Touch HUD (fully multi-touch, every finger tracked by its touch index):
+##  * left stick (floating, bottom-left zone): x walks, direction aims 360 deg;
+##    double-tap and hold the second tap to run;
+##  * FIRE and JUMP buttons on the far right (each with a tap-aim dead zone);
+##  * any other touch is tap-to-aim: aims at the finger and fires while held,
+##    the aim follows the finger as it drags (overrides the stick aim);
+##  * restart / FX / fullscreen buttons, FPS counter.
+## Mouse + keyboard fallback: mouse aims, LMB fires, A/D walk, Shift runs, W/Space jump.
 
 const STICK_R := 85.0
-const SHOOT_R := 62.0
+const ZONE_R := 190.0             # stick touch zone around the rest position
+const FIRE_R := 76.0
+const JUMP_R := 64.0
+const DEAD := 1.2                 # button dead zone = radius * DEAD
+const DOUBLE_TAP := 0.3           # s
 const FONT_COL := Color(1, 1, 1, 0.9)
 
-var move := Vector2.ZERO
-var aim := Vector2.ZERO
+var move := 0.0                   # walk input -1..1
+var stick := Vector2.ZERO         # raw stick vector (length 0..1)
+var running := false
+var tap := false                  # a tap-aim finger is down
+var tap_pos := Vector2.ZERO       # its screen position
 var firing := false
+var jump := false
 var mouse_active := false
-var auto_fire := false
 
-var _left := -1      # touch indices
-var _right := -1
-var _shoot := -1
-var _left_origin := Vector2.ZERO
-var _left_pos := Vector2.ZERO
-var _right_origin := Vector2.ZERO
-var _right_pos := Vector2.ZERO
-var _shoot_pos := Vector2.ZERO
+var _stick_i := -1
+var _fire_i := -1
+var _jump_i := -1
+var _tap_i := -1
+var _origin := Vector2.ZERO
+var _pos := Vector2.ZERO
+var _down_t := -9.0
+var _up_t := -9.0
+var _touch_ms := -100000         # last touch event (ms)
+var _short := false               # last stick touch was a quick tap
+var _size := Vector2.ZERO
+var _rest := Vector2.ZERO
+var _fire_c := Vector2.ZERO
+var _jump_c := Vector2.ZERO
+var _btn: Array[Rect2] = []
 var _overlay := Control.new()
-var _msg_t := 6.0
+var _msg_t := 8.0
 var _fps_t := 0.0
-var _fps := 0
+var _fps_str := ""
 
 func _ready() -> void:
 	layer = 10
@@ -36,37 +53,44 @@ func _ready() -> void:
 	_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_overlay)
 	_overlay.draw.connect(_on_draw)
+	_btn.resize(3)
+	_layout()
 
-func _vs() -> Vector2:
-	return get_viewport().get_visible_rect().size
+## Recomputes control positions (only when the visible size changes).
+func _layout() -> void:
+	var s := get_viewport().get_visible_rect().size
+	if s == _size:
+		return
+	_size = s
+	_rest = Vector2(185.0, s.y - 190.0)
+	_jump_c = Vector2(s.x - 110.0, s.y - 150.0)
+	_fire_c = Vector2(s.x - 295.0, s.y - 150.0)
+	_btn[0] = Rect2(16, 14, 150, 50)
+	_btn[1] = Rect2(176, 14, 130, 50)
+	_btn[2] = Rect2(s.x - 146, 14, 130, 50)
 
-func _shoot_center() -> Vector2:
-	return _vs() - Vector2(330.0, 95.0)
-
-## Top buttons: [rect, label, action]
-func _buttons() -> Array:
-	var w := _vs().x
-	return [[Rect2(16, 14, 150, 50), "RESTART", Game.main.restart],
-		[Rect2(176, 14, 130, 50), "FX: " + ("HIGH" if Game.main.high_fx else "LOW"), func(): Game.main.set_high_fx(not Game.main.high_fx)],
-		[Rect2(w - 330, 14, 170, 50), "AUTO-FIRE: " + ("ON" if auto_fire else "OFF"), func(): auto_fire = not auto_fire],
-		[Rect2(w - 146, 14, 130, 50), "FULLSCREEN", _toggle_fullscreen]]
+func _press_button(p: Vector2) -> bool:
+	for k in _btn.size():
+		if _btn[k].has_point(p):
+			match k:
+				0: Game.main.restart()
+				1: Game.main.set_high_fx(not Game.main.high_fx)
+				2: _toggle_fullscreen()
+			return true
+	return false
 
 func _toggle_fullscreen() -> void:
 	var full := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
 	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if full else DisplayServer.WINDOW_MODE_FULLSCREEN)
 
-func _button_at(p: Vector2) -> bool:
-	for b in _buttons():
-		if (b[0] as Rect2).has_point(p):
-			(b[2] as Callable).call()
-			return true
-	return false
-
 func _input(event: InputEvent) -> void:
-	if event is InputEventScreenTouch:
+	var now := Time.get_ticks_msec()
+	if event is InputEventScreenTouch or event is InputEventScreenDrag:
+		_touch_ms = now
 		mouse_active = false
+	if event is InputEventScreenTouch:
 		if Game.main._status:
-			print("[touch] idx=", event.index, " pressed=", event.pressed, " pos=", event.position, " vs=", _vs())
+			print("[touch] idx=", event.index, " pressed=", event.pressed, " pos=", event.position, " vs=", _size)
 		if event.pressed:
 			_touch_down(event.index, event.position)
 		else:
@@ -76,101 +100,107 @@ func _input(event: InputEvent) -> void:
 		_touch_move(event.index, event.position)
 		get_viewport().set_input_as_handled()
 	elif event is InputEventMouse:
+		if now - _touch_ms < 1500:
+			return   # browsers synthesise mouse events after touches: ignore them
 		mouse_active = true
-		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed and _button_at(event.position):
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed and _press_button(event.position):
 			get_viewport().set_input_as_handled()
 	elif event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_R:
 		Game.main.restart()
 
 func _touch_down(idx: int, p: Vector2) -> void:
-	if _button_at(p):
+	_layout()
+	var now := Time.get_ticks_msec() * 0.001
+	if _press_button(p):
 		return
-	if p.distance_to(_shoot_center()) < SHOOT_R * 1.25 and _shoot == -1:
-		_shoot = idx
-		_shoot_pos = p
-	elif p.x < _vs().x * 0.45 and _left == -1:
-		_left = idx
-		_left_origin = p
-		_left_pos = p
-	elif p.x >= _vs().x * 0.5 and _right == -1:
-		_right = idx   # floating stick: base appears under the finger (no sudden aim jump)
-		_right_origin = p
-		_right_pos = p
+	if p.distance_to(_fire_c) < FIRE_R * DEAD:
+		_fire_i = idx
+	elif p.distance_to(_jump_c) < JUMP_R * DEAD:
+		_jump_i = idx
+	elif p.distance_to(_rest) < ZONE_R and _stick_i == -1:
+		_stick_i = idx
+		_origin = p
+		_pos = p
+		running = _short and now - _up_t < DOUBLE_TAP   # double-tap, hold the second tap
+		_down_t = now
+	else:
+		_tap_i = idx   # latest tap wins
+		tap_pos = p
 
 func _touch_move(idx: int, p: Vector2) -> void:
-	if idx == _left:
-		_left_pos = p
-	elif idx == _right:
-		_right_pos = p
-	elif idx == _shoot:
-		_shoot_pos = p
+	if idx == _stick_i:
+		_pos = p
+	elif idx == _tap_i:
+		tap_pos = p
 
 func _touch_up(idx: int) -> void:
-	if idx == _left:
-		_left = -1
-	elif idx == _right:
-		_right = -1
-	elif idx == _shoot:
-		_shoot = -1
+	if idx == _stick_i:
+		_stick_i = -1
+		_up_t = Time.get_ticks_msec() * 0.001
+		_short = _up_t - _down_t < DOUBLE_TAP and not running
+		running = false
+	elif idx == _fire_i:
+		_fire_i = -1
+	elif idx == _jump_i:
+		_jump_i = -1
+	elif idx == _tap_i:
+		_tap_i = -1
 
 func _process(delta: float) -> void:
-	move = Vector2.ZERO
-	if _left != -1:
-		move = ((_left_pos - _left_origin) / STICK_R).limit_length(1.0)
-		if absf(move.x) < 0.12:
-			move.x = 0.0
-	var aim_v := Vector2.ZERO
-	var fire := false
-	if _right != -1:
-		var v := ((_right_pos - _right_origin) / STICK_R).limit_length(1.0)
-		if v.length() > 0.2:
-			aim_v = v
-		fire = auto_fire and v.length() > 0.85
-	if _shoot != -1:
-		fire = true
-		var dv := _shoot_pos - _shoot_center()
-		if dv.length() > 24.0 and _right == -1:
-			aim_v = dv.normalized()
-	aim = Vector2.ZERO if mouse_active else aim_v
-	firing = fire and not mouse_active
+	_layout()
+	stick = ((_pos - _origin) / STICK_R).limit_length(1.0) if _stick_i != -1 else Vector2.ZERO
+	move = signf(stick.x) * clampf((absf(stick.x) - 0.15) / 0.5, 0.0, 1.0)
+	tap = _tap_i != -1 and not mouse_active
+	firing = (tap or _fire_i != -1) and not mouse_active
+	jump = _jump_i != -1
 	_msg_t -= delta
 	_fps_t += delta
 	if _fps_t > 0.5:
 		_fps_t = 0.0
-		_fps = int(Engine.get_frames_per_second())
+		_fps_str = "FPS %d   |   kills %d" % [Engine.get_frames_per_second(), Game.player.kills]
 	_overlay.queue_redraw()
 
 func _on_draw() -> void:
 	var c := _overlay
-	var s := _vs()
+	var s := _size
 	var font := ThemeDB.fallback_font
 	if s.y > s.x:   # portrait warning
 		c.draw_rect(Rect2(Vector2.ZERO, s), Color(0, 0, 0, 0.85))
 		c.draw_string(font, Vector2(0, s.y * 0.5), "Rotate your phone to landscape", HORIZONTAL_ALIGNMENT_CENTER, s.x, 36)
 		return
-	_stick(c, _left, _left_origin, _left_pos, Vector2(165.0, s.y - 175.0), Color(0.6, 0.8, 1.0))
-	_stick(c, _right, _right_origin, _right_pos, s - Vector2(165.0, 175.0), Color(1.0, 0.75, 0.5))
-	var sc := _shoot_center()
-	c.draw_circle(sc, SHOOT_R, Color(0.75, 0.05, 0.05, 0.55 if _shoot != -1 or firing else 0.32))
-	c.draw_arc(sc, SHOOT_R, 0, TAU, 40, Color(1, 0.3, 0.3, 0.9), 3.0)
-	c.draw_arc(sc, 18, 0, TAU, 24, Color(1, 1, 1, 0.8), 2.0)
-	c.draw_line(sc - Vector2(30, 0), sc + Vector2(30, 0), Color(1, 1, 1, 0.8), 2.0)
-	c.draw_line(sc - Vector2(0, 30), sc + Vector2(0, 30), Color(1, 1, 1, 0.8), 2.0)
-	c.draw_string(font, sc + Vector2(-SHOOT_R, SHOOT_R + 20), "FIRE", HORIZONTAL_ALIGNMENT_CENTER, SHOOT_R * 2, 18, Color(1, 0.8, 0.8, 0.8))
-	for b in _buttons():
-		var r: Rect2 = b[0]
+	# stick
+	var on := _stick_i != -1
+	var o := _origin if on else _rest
+	var col := Color(1.0, 0.75, 0.4) if running else Color(0.6, 0.8, 1.0)
+	c.draw_circle(o, STICK_R, Color(col, 0.2 if on else 0.12))
+	c.draw_arc(o, STICK_R, 0, TAU, 40, Color(col, 0.5), 2.5)
+	c.draw_circle(o + stick * STICK_R, STICK_R * 0.42, Color(col, 0.45 if on else 0.25))
+	if running:
+		c.draw_string(font, o + Vector2(-STICK_R, -STICK_R - 10), "RUN", HORIZONTAL_ALIGNMENT_CENTER, STICK_R * 2, 18, Color(col, 0.9))
+	# fire + jump
+	c.draw_circle(_fire_c, FIRE_R, Color(0.75, 0.05, 0.05, 0.55 if _fire_i != -1 else 0.32))
+	c.draw_arc(_fire_c, FIRE_R, 0, TAU, 40, Color(1, 0.3, 0.3, 0.9), 3.0)
+	c.draw_arc(_fire_c, 18, 0, TAU, 24, Color(1, 1, 1, 0.8), 2.0)
+	c.draw_line(_fire_c - Vector2(30, 0), _fire_c + Vector2(30, 0), Color(1, 1, 1, 0.8), 2.0)
+	c.draw_line(_fire_c - Vector2(0, 30), _fire_c + Vector2(0, 30), Color(1, 1, 1, 0.8), 2.0)
+	c.draw_string(font, _fire_c + Vector2(-FIRE_R, FIRE_R + 20), "FIRE", HORIZONTAL_ALIGNMENT_CENTER, FIRE_R * 2, 18, Color(1, 0.8, 0.8, 0.8))
+	c.draw_circle(_jump_c, JUMP_R, Color(0.1, 0.5, 0.9, 0.5 if jump else 0.28))
+	c.draw_arc(_jump_c, JUMP_R, 0, TAU, 40, Color(0.5, 0.8, 1.0, 0.9), 3.0)
+	c.draw_line(_jump_c + Vector2(0, 22), _jump_c - Vector2(0, 22), Color(1, 1, 1, 0.85), 3.0)
+	c.draw_line(_jump_c - Vector2(0, 22), _jump_c + Vector2(-14, -8), Color(1, 1, 1, 0.85), 3.0)
+	c.draw_line(_jump_c - Vector2(0, 22), _jump_c + Vector2(14, -8), Color(1, 1, 1, 0.85), 3.0)
+	c.draw_string(font, _jump_c + Vector2(-JUMP_R, JUMP_R + 20), "JUMP", HORIZONTAL_ALIGNMENT_CENTER, JUMP_R * 2, 18, Color(0.8, 0.9, 1, 0.8))
+	if tap:   # tap-aim marker
+		c.draw_arc(tap_pos, 26, 0, TAU, 24, Color(1, 0.4, 0.3, 0.8), 2.0)
+		c.draw_circle(tap_pos, 3, Color(1, 0.4, 0.3, 0.9))
+	# top buttons
+	for k in _btn.size():
+		var r := _btn[k]
 		c.draw_rect(r, Color(0, 0, 0, 0.45))
 		c.draw_rect(r, Color(1, 1, 1, 0.5), false, 2.0)
-		c.draw_string(font, Vector2(r.position.x, r.get_center().y + 7), b[1], HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 18, FONT_COL)
-	c.draw_string(font, Vector2(0, 40), "FPS %d   |   kills %d" % [_fps, Game.player.kills], HORIZONTAL_ALIGNMENT_CENTER, s.x, 20, Color(1, 1, 1, 0.85))
+		var label := "RESTART" if k == 0 else ("FULLSCREEN" if k == 2 else ("FX: HIGH" if Game.main.high_fx else "FX: LOW"))
+		c.draw_string(font, Vector2(r.position.x, r.get_center().y + 7), label, HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 18, FONT_COL)
+	c.draw_string(font, Vector2(0, 40), _fps_str, HORIZONTAL_ALIGNMENT_CENTER, s.x, 20, Color(1, 1, 1, 0.85))
 	if _msg_t > 0.0:
-		c.draw_string(font, Vector2(0, 90), "Left stick: walk (push up = jump)   Right stick: aim   FIRE: shoot (drag it to aim too)",
+		c.draw_string(font, Vector2(0, 90), "Stick: walk + aim (double-tap & hold = run)   Tap screen: aim + fire   FIRE / JUMP buttons",
 			HORIZONTAL_ALIGNMENT_CENTER, s.x, 18, Color(1, 1, 1, 0.8 * clampf(_msg_t, 0.0, 1.0)))
-
-func _stick(c: Control, idx: int, origin: Vector2, pos: Vector2, rest: Vector2, col: Color) -> void:
-	var active := idx != -1
-	var o := origin if active else rest
-	var k := o + ((pos - origin).limit_length(STICK_R) if active else Vector2.ZERO)
-	c.draw_circle(o, STICK_R, Color(col, 0.2 if active else 0.12))
-	c.draw_arc(o, STICK_R, 0, TAU, 40, Color(col, 0.5), 2.5)
-	c.draw_circle(k, STICK_R * 0.42, Color(col, 0.45 if active else 0.25))
