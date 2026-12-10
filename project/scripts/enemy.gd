@@ -186,7 +186,7 @@ func _physics_process(delta: float) -> void:
 			if is_instance_valid(p) and not p.freeze:
 				p.angular_velocity = clampf(p.angular_velocity, -RAGDOLL_W_MAX, RAGDOLL_W_MAX)
 				p.linear_velocity = p.linear_velocity.limit_length(RAGDOLL_V_MAX)
-	if (alive or _limits_needed()):
+	if alive or _limits_needed():
 		_enforce_limits()
 
 func heart_beating() -> bool:
@@ -555,8 +555,8 @@ func remove_piece(p: BodyPart) -> void:
 			tip[i] = parts[i]
 	p.queue_free()
 
-const RAGDOLL_W_MAX := 20.0   # rad/s (a limb whipped by a landing; above this it is a solver glitch)
-const RAGDOLL_V_MAX := 900.0   # px/s (13 m/s: a body falling 1.6 m lands at 5.5 m/s)
+const RAGDOLL_W_MAX := 40.0   # rad/s
+const RAGDOLL_V_MAX := 2500.0  # px/s (36 m/s: far above anything a body reaches here)
 const LIMIT_GAIN := 14.0
 const LIMITS_FREE_T := 2.5      # s after death; below this the falling body keeps its joints in range
 const LIMITS_FREE_V := 250.0    # px/s: a corpse slower than this is just lying there (see _limits_needed)
