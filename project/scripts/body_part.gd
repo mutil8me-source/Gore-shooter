@@ -131,7 +131,7 @@ func _draw() -> void:
 	var sh := Color(shade, shade, shade)
 	BodyDraw.draw_body(self, kind, _shape, palette, sh)
 	if kind == "head" and enemy and enemy.helmet:
-		Armor.draw_on_head(self, sh)
+		Armor.draw_on_head(self, sh, _shape)
 	if dmg:
 		for d in dmg.decor:
 			draw_colored_polygon(d[0], d[1] * sh)

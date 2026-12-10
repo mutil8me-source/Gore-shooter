@@ -119,7 +119,7 @@ static func draw_body(ci: CanvasItem, kind: String, poly: PackedVector2Array, pa
 	ci.draw_colored_polygon(poly, c)
 	_cloth_detail(ci, kind, c.darkened(0.3))
 	if kind == "head":
-		_head_detail(ci, palette, sh)
+		_head_detail(ci, palette, sh, poly)
 
 static func _len(kind: String) -> float:
 	return outline(kind)[8].y   # distal end of a limb profile
@@ -178,7 +178,22 @@ static func _cloth_detail(ci: CanvasItem, kind: String, d: Color) -> void:
 		"foot": ci.draw_line(Vector2(-0.034, 0.036) * H, Vector2(0.11, 0.036) * H, Color(0.02, 0.02, 0.02), 2.0)
 		"thigh", "shin": ci.draw_line(Vector2(0.0, 0.1 * H), Vector2(0.0, _len(kind) * 0.9), d, 0.8)
 
-static func _head_detail(ci: CanvasItem, palette: Dictionary, sh: Color) -> void:
-	ci.draw_colored_polygon(outline("hair"), palette.get("hair", Color(0.12, 0.08, 0.05)) * sh)
-	ci.draw_circle(Vector2(0.05, -0.1) * H, 1.2, Color(0.05, 0.03, 0.03))
-	ci.draw_line(Vector2(0.006, -0.09) * H, Vector2(0.014, -0.1) * H, (palette.get("skin", SKIN_COLOR) as Color).darkened(0.35) * sh, 1.0)
+const EYE := Vector2(0.05, -0.1) * H
+const MOUTH := [Vector2(0.006, -0.09) * H, Vector2(0.014, -0.1) * H]
+
+## What of the hair and face is left on a head shape (possibly cut or shot away):
+## {"hair": clipped polygons, "eye": bool, "mouth": bool}. A severed head takes them with it, the neck
+## stump keeps none, a gibbed skull loses what was blown off.
+static func head_features(shape: PackedVector2Array) -> Dictionary:
+	return {"hair": Geometry2D.intersect_polygons(outline("hair"), shape),
+		"eye": Geometry2D.is_point_in_polygon(EYE, shape),
+		"mouth": Geometry2D.is_point_in_polygon(MOUTH[0], shape) and Geometry2D.is_point_in_polygon(MOUTH[1], shape)}
+
+static func _head_detail(ci: CanvasItem, palette: Dictionary, sh: Color, shape: PackedVector2Array) -> void:
+	var f := head_features(shape)
+	for p in f["hair"]:
+		ci.draw_colored_polygon(p, (palette.get("hair", Color(0.12, 0.08, 0.05)) as Color) * sh)
+	if f["eye"]:
+		ci.draw_circle(EYE, 1.2, Color(0.05, 0.03, 0.03))
+	if f["mouth"]:
+		ci.draw_line(MOUTH[0], MOUTH[1], (palette.get("skin", SKIN_COLOR) as Color).darkened(0.35) * sh, 1.0)

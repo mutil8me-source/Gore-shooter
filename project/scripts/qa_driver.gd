@@ -722,3 +722,65 @@ func t_enemyblock() -> bool:
 	var resumed := e.root_pos.x < x1 - 25.0
 	detail = "moved %.0f px in 3 s at the table (amp %.2f), table pushed %.1f px, after removing it moved %.0f px" % [x1 - x0, amp1, pushed, x1 - e.root_pos.x]
 	return stopped and pushed < 3.0 and resumed
+
+## Head decor follows the head: sever the head at the neck, let it fly and roll; the flying piece
+## shows hair + eye + mouth rigidly attached (inside its own shape, constant offset from the piece),
+## the neck stump shows none. Severe damage: a skull cut through twice keeps each feature on exactly
+## one piece, inside that piece's shape.
+func t_headdecor() -> bool:
+	var e: Enemy = Game.enemies[0]
+	e.ai = false
+	var head: BodyPart = e.parts[SkeletonDef.HEAD]
+	e._fracture(head, 5.0, false, Vector2.RIGHT)   # at the neck
+	var piece: BodyPart = e.pieces[e.pieces.size() - 1]
+	for k in range(e.joints.size() - 1, -1, -1):   # cut the remaining flesh: a decapitation
+		var j: Enemy.Joint = e.joints[k]
+		if j.a == head and j.b == piece:
+			j.pin.get_parent().remove_child(j.pin)
+			j.pin.queue_free()
+			e.joints.remove_at(k)
+	e._detach(piece)
+	piece.apply_central_impulse(Vector2(150.0, -260.0) * piece.mass)   # tossed
+	piece.apply_torque_impulse(2000.0)
+	var sf := BodyDraw.head_features(head._shape)
+	var ff := BodyDraw.head_features(piece._shape)
+	var stump_clean: bool = not sf["eye"] and not sf["mouth"] and sf["hair"].is_empty()
+	var flying_has: bool = ff["eye"] and ff["mouth"] and not ff["hair"].is_empty()
+	var pts := {"eye": BodyDraw.EYE, "mouth": BodyDraw.MOUTH[0], "hair": BodyDraw.centroid(ff["hair"][0]) if not ff["hair"].is_empty() else Vector2.ZERO}
+	var d0 := {}
+	for k in pts:
+		d0[k] = piece.seg_global(pts[k]) - piece.global_position
+	var worst := 0.0
+	var inside := true
+	for i in 100:   # 2 s of flight, bounce and roll
+		await wait(0.02)
+		for k in pts:
+			var w: Vector2 = piece.seg_global(pts[k])
+			worst = maxf(worst, absf((w - piece.global_position).length() - (d0[k] as Vector2).length()))
+			if k != "hair" and not Geometry2D.is_point_in_polygon(piece.seg_local(w), piece._shape):
+				inside = false
+	var away := piece.seg_global(pts["eye"]).distance_to(head.seg_global(Vector2.ZERO)) > 15.0
+	# severe damage: through the skull twice
+	var e2 := Game.main.spawn_enemy(e.root_pos + Vector2(120, 0), "hd2")
+	e2.ai = false
+	await wait(0.4)
+	var h2: BodyPart = e2.parts[SkeletonDef.HEAD]
+	e2._fracture(h2, 14.0, false, Vector2.RIGHT)
+	e2._fracture(h2, 8.0, false, Vector2.RIGHT)
+	await wait(0.5)
+	var eyes := 0
+	var mouths := 0
+	var area := 0.0
+	var full := 0.0
+	for p in e2._all_parts():
+		if p.kind != "head":
+			continue
+		var f := BodyDraw.head_features(p._shape)
+		eyes += 1 if f["eye"] else 0
+		mouths += 1 if f["mouth"] else 0
+		for poly in f["hair"]:
+			area += BodyDraw.area(poly)
+	full = BodyDraw.area(BodyDraw.outline("hair"))
+	var severe := eyes == 1 and mouths <= 1 and area <= full * 1.02 and area > 0.0
+	detail = "neck stump bare=%s flying head has hair+eye+mouth=%s, feature offset drift %.2f px over 2 s, inside shape=%s, flew %s from the neck; skull cut in 3: eye on %d piece, mouth on %d, hair area %.0f%% of the original" % [stump_clean, flying_has, worst, inside, away, eyes, mouths, 100.0 * area / full]
+	return stump_clean and flying_has and worst < 3.0 and inside and away and severe

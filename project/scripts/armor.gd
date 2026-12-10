@@ -39,9 +39,14 @@ static func shell(n := 9) -> PackedVector2Array:
 	p.append(CENTER + Vector2(-R * 1.05, 0.016 * H))
 	return p
 
-static func draw_on_head(ci: CanvasItem, sh: Color) -> void:
-	ci.draw_colored_polygon(shell(), COLOR * sh)
-	ci.draw_line(CENTER + Vector2(-R * 1.05, 0.014 * H), CENTER + Vector2(R * 1.15, 0.014 * H), COLOR.darkened(0.35) * sh, 1.5)
+## Only the part of the shell over the surviving head shape is drawn (a severed head keeps its helmet).
+static func draw_on_head(ci: CanvasItem, sh: Color, shape: PackedVector2Array) -> void:
+	for p in Geometry2D.intersect_polygons(shell(), shape):
+		ci.draw_colored_polygon(p, COLOR * sh)
+	var a := CENTER + Vector2(-R * 1.05, 0.014 * H)
+	var b := CENTER + Vector2(R * 1.15, 0.014 * H)
+	if Geometry2D.is_point_in_polygon(a, shape) and Geometry2D.is_point_in_polygon(b, shape):
+		ci.draw_line(a, b, COLOR.darkened(0.35) * sh, 1.5)
 
 ## Knocks the helmet off the head part as a loose chunk with momentum j (kg px/s).
 static func knock_off(head: BodyPart, j: Vector2) -> Chunk:
