@@ -784,3 +784,119 @@ func t_headdecor() -> bool:
 	var severe := eyes == 1 and mouths <= 1 and area <= full * 1.02 and area > 0.0
 	detail = "neck stump bare=%s flying head has hair+eye+mouth=%s, feature offset drift %.2f px over 2 s, inside shape=%s, flew %s from the neck; skull cut in 3: eye on %d piece, mouth on %d, hair area %.0f%% of the original" % [stump_clean, flying_has, worst, inside, away, eyes, mouths, 100.0 * area / full]
 	return stump_clean and flying_has and worst < 3.0 and inside and away and severe
+
+## Picks up a corpse, slingshots it, and records the flight per physics frame until it rests (or 6 s):
+## the thrown bodies' centre-of-mass velocity, the biggest |w| and per-frame velocity change of any
+## bone, and whether anything touches the floor yet.
+func _throw_corpse(e: Enemy, drag: Vector2) -> Dictionary:
+	await _place(e.parts[0].global_position + Vector2(-26, -10))
+	inp = {"grab": true, "aim": Vector2.RIGHT}
+	await wait(0.9)
+	inp = {"grab": true, "aim": Vector2.RIGHT, "drag": drag}
+	await wait(0.1)
+	var out := {"mode": pl.grab.mode, "mass": pl.grab.mass, "com": [], "wmax": [], "dv": [], "air": [], "dvpart": ""}
+	inp = {"drag": drag}
+	var bodies: Array = pl.grab.bodies.duplicate()
+	for p in bodies:
+		p.contact_monitor = true
+		p.max_contacts_reported = 2
+	var prev := {}
+	var released := false
+	var t := 0.0
+	while t < 6.0:
+		await get_tree().physics_frame
+		t += 1.0 / 60.0
+		if not released:
+			released = pl.grab.mode == Grab.NONE
+			if not released:
+				continue
+			inp = {}
+		var wmax := 0.0
+		var dvmax := 0.0
+		var com := Vector2.ZERO
+		var m := 0.0
+		var touching := false
+		for p in bodies:
+			wmax = maxf(wmax, absf(p.angular_velocity))
+			com += p.linear_velocity * p.mass
+			m += p.mass
+			touching = touching or p.get_contact_count() > 0
+			if prev.has(p):
+				var dv: float = (p.linear_velocity - prev[p]).length()
+				if dv > dvmax:
+					dvmax = dv
+					out["dvpart"] = p.name
+			prev[p] = p.linear_velocity
+		out["com"].append(com / m)
+		out["wmax"].append(wmax)
+		out["dv"].append(dvmax)
+		out["air"].append(not touching)   # nothing touches anything yet
+		out["hips"] = e.parts[0].global_position
+	return out
+
+## Checks one recorded throw; returns [ok, text].
+func _check_flight(r: Dictionary) -> Array:
+	var com: Array = r["com"]
+	var n := com.size()
+	var v0: Vector2 = com[0]
+	var air := 0
+	var dev := 0.0
+	var wair := 0.0
+	var dvair := 0.0
+	var reversed := false
+	for i in n:
+		if not r["air"][i]:
+			break
+		air = i
+		var ballistic := v0 + Vector2(0, Game.GRAVITY * i / 60.0)
+		dev = maxf(dev, (com[i] - ballistic).length())
+		wair = maxf(wair, r["wmax"][i])
+		if i > 3:   # (the first frames carry the release itself)
+			dvair = maxf(dvair, r["dv"][i])
+		if signf((com[i] as Vector2).x) != signf(v0.x) and absf((com[i] as Vector2).x) > 8.0:
+			reversed = true
+	var wall := 0.0
+	var dvall := 0.0
+	for i in n:
+		wall = maxf(wall, r["wmax"][i])
+		dvall = maxf(dvall, r["dv"][i])
+	var rest: float = (com[n - 1] as Vector2).length()
+	var ok: bool = r["mode"] == Grab.SHOULDER and air > 5 and dev < 40.0 and not reversed and wair < 12.0 and dvair < 60.0 \
+		and wall < 200.0 and dvall < 1000.0 and rest < 3.0
+	var txt := "mass %.0f kg: v0=%.0f px/s, %d frames in the air, COM off the ballistic arc by max %.0f px/s, reversal=%s, air |w| max %.1f rad/s, air dv max %.0f, whole flight |w| max %.0f, dv max %.0f (%s), at rest=%.1f px/s" % [r["mass"], v0.length(), air, dev, reversed, wair, dvair, wall, dvall, r["dvpart"], rest]
+	return [ok, txt]
+
+## A thrown corpse (whole body, then the upper half of one) follows a believable ballistic arc:
+## smooth tumble, no velocity spikes, no mid-air reversals, lands and rests; lighter things go further.
+func t_throwcorpse() -> bool:
+	var e: Enemy = Game.enemies[0]
+	e.die(null, Vector2.ZERO, Vector2.ZERO)
+	await wait(2.5)
+	var full := await _throw_corpse(e, Vector2(-300, 160))
+	var c1 := _check_flight(full)
+	for p in e.parts:   # (put the first corpse away so it is not in the way)
+		p.freeze = true
+		p.global_position += Vector2(0, -4000)
+	var e2 := Game.main.spawn_enemy(Vector2(500, 0), "half")
+	e2.ai = false
+	await wait(0.3)
+	e2.die(null, Vector2.ZERO, Vector2.ZERO)
+	for i in [SkeletonDef.R_THIGH, SkeletonDef.L_THIGH]:   # cut both legs off at mid-thigh
+		var th: BodyPart = e2.parts[i]
+		e2._fracture(th, 22.0, false, Vector2.RIGHT)
+		var piece: BodyPart = e2.pieces[e2.pieces.size() - 1]
+		for k in range(e2.joints.size() - 1, -1, -1):
+			var j: Enemy.Joint = e2.joints[k]
+			if j.a == th and j.b == piece:
+				j.pin.get_parent().remove_child(j.pin)
+				j.pin.queue_free()
+				e2.joints.remove_at(k)
+		e2._detach(piece)
+		piece.freeze = true   # (the legs are put away so only the upper body is in reach)
+		piece.global_position += Vector2(0, -4000)
+	await wait(2.5)
+	var half := await _throw_corpse(e2, Vector2(-300, 160))
+	var c2 := _check_flight(half)
+	var lighter: bool = (half["com"][0] as Vector2).length() > (full["com"][0] as Vector2).length() * 1.1
+	detail = "FULL " + c1[1] + " || HALF " + c2[1] + " || lighter flies faster=%s" % lighter
+	return c1[0] and c2[0] and lighter

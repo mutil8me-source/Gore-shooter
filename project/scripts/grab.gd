@@ -30,6 +30,7 @@ const LIFT_T := 0.3               # s to bring a body up to the hand / shoulder
 const HIT_WINDOW := 1.5           # s a thrown body counts as a projectile
 const CARRY_W_MAX := 25.0         # rad/s and px/s caps on carried limbs (relative to the carrier)
 const CARRY_V_MAX := 700.0
+const ARM_MIN_MASS := 4.0         # kg: heavier thrown parts hit enemies on their own
 const CARRY_BACK := 0.02          # (x H) pelvis behind the shoulder line, so the trunk hangs down the back
 const CARRY_TILT := 0.5           # rad the carried pelvis tips down behind you
 const CARRY_DAMP := 6.0           # angular damping on carried limbs (they swing, not flail)
@@ -222,15 +223,24 @@ func release(dir := Vector2.ZERO, strength := 0.0) -> void:
 		v = dir.normalized() * minf(sqrt(2.0 * THROW_E * strength / mass) * PPM, THROW_V_MAX)
 	var thrown := bodies.duplicate()
 	var base := player.velocity
+	var com := Vector2.ZERO   # the whole thrown mass tumbles about its centre of mass
+	var total := 0.0
+	for b in thrown:
+		if is_instance_valid(b):
+			com += b.global_position * b.mass
+			total += b.mass
+	com /= maxf(total, 0.001)
+	var spin := signf(v.x) * randf_range(1.0, 3.0) if strength > 0.0 else 0.0   # tumbles forward (clockwise when thrown right)
 	player._event("%s mass=%.1f v=%.1f m/s" % ["throw" if strength > 0.0 else "drop", mass, v.length() / PPM])
 	_release()
 	for b in thrown:
 		if not is_instance_valid(b):
 			continue
-		b.linear_velocity = base + v
-		if strength > 0.0:
-			b.angular_velocity = randf_range(-3.0, 3.0)
-			_arm(b)
+		var r: Vector2 = b.global_position - com
+		b.linear_velocity = base + v + Vector2(-spin * r.y, spin * r.x)   # one rigid tumble, not a spin per bone
+		b.angular_velocity = spin
+		if strength > 0.0 and (b.mass >= ARM_MIN_MASS or thrown.size() == 1):
+			_arm(b, thrown)
 
 func _release() -> void:
 	if _anchor:
@@ -255,7 +265,13 @@ func _release() -> void:
 ## (ENEMY added to its mask) and each enemy struck takes one blunt hit from the
 ## pre-impact momentum (damage, flinch / knock-down, wounds if heavy or fast);
 ## furniture checks its own contact impulses (Wood) so it breaks too.
-func _arm(b: RigidBody2D) -> void:
+func _arm(b: RigidBody2D, mates: Array) -> void:
+	# The parts of one ragdoll are all on the ENEMY layer: without exceptions, adding ENEMY to the mask
+	# made every bone collide with its own body (overlapping limbs were shoved apart with huge impulses:
+	# up to 350 rad/s, the "erratic" flight). Only the heavy parts are armed, and not against their mates.
+	for o in mates:
+		if o != b and is_instance_valid(o):
+			b.add_collision_exception_with(o)
 	var was := b.contact_monitor
 	var mask := b.collision_mask
 	b.contact_monitor = true
@@ -282,4 +298,7 @@ func _arm(b: RigidBody2D) -> void:
 		if o:
 			o.body_entered.disconnect(hit)
 			o.contact_monitor = was
-			o.collision_mask = mask)
+			o.collision_mask = mask
+			for mt in mates:
+				if mt != o and is_instance_valid(mt):
+					o.remove_collision_exception_with(mt))
