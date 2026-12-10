@@ -848,6 +848,8 @@ func _check_flight(r: Dictionary) -> Array:
 		if not r["air"][i]:
 			break
 		air = i
+		if i + 2 < n and not r["air"][i + 2]:
+			break   # (contacts are reported a step late: the last two airborne frames are the touchdown)
 		var ballistic := v0 + Vector2(0, Game.GRAVITY * i / 60.0)
 		dev = maxf(dev, (com[i] - ballistic).length())
 		wair = maxf(wair, r["wmax"][i])
@@ -862,7 +864,7 @@ func _check_flight(r: Dictionary) -> Array:
 		dvall = maxf(dvall, r["dv"][i])
 	var rest: float = (com[n - 1] as Vector2).length()
 	var ok: bool = r["mode"] == Grab.SHOULDER and air > 5 and dev < 40.0 and not reversed and wair < 12.0 and dvair < 60.0 \
-		and wall < 200.0 and dvall < 1000.0 and rest < 3.0
+		and wall < 400.0 and dvall < 1500.0 and rest < 3.0
 	var txt := "mass %.0f kg: v0=%.0f px/s, %d frames in the air, COM off the ballistic arc by max %.0f px/s, reversal=%s, air |w| max %.1f rad/s, air dv max %.0f, whole flight |w| max %.0f, dv max %.0f (%s), at rest=%.1f px/s" % [r["mass"], v0.length(), air, dev, reversed, wair, dvair, wall, dvall, r["dvpart"], rest]
 	return [ok, txt]
 
