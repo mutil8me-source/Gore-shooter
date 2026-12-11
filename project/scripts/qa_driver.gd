@@ -257,7 +257,7 @@ func t_flipgrab() -> bool:
 ## doors: walk out of the garage into the workshop and back. Persistence: a
 ## killed enemy stays dead, broken furniture stays gone; the carried crate comes along.
 func t_rooms() -> bool:
-	Game.level.load_room("Garage")
+	Game.level.load_room("Attic")
 	await wait(0.3)
 	var foes0 := Game.enemies.size()
 	Game.enemies[0].die(null, Vector2.ZERO, Vector2.ZERO)
@@ -966,3 +966,97 @@ func t_ropes() -> bool:
 	var anchor_ok: bool = g._p[r * Gore.ROPE_N].distance_to(hips.to_global(g._local[r])) < 3.0
 	detail = "slept after %.2f s, drift while asleep %.3f px, woke when the body moved=%s, root follows the wound %s (hips moved %.0f px)" % [t, still, woke, anchor_ok, moved]
 	return slept and still < 0.5 and woke and anchor_ok
+
+## Foot contact quality of the player's walk / run and an enemy's walk: per stance frame, how far
+## the planted ankle slides (px) and how deep the sole sinks below the floor (px).
+func _feet(p: Pose, origin: Vector2, acc: Dictionary) -> void:
+	for k in 2:
+		var f := SkeletonDef.R_FOOT + 3 * k
+		var r := p.rot[f]
+		var sole := maxf((p.pos[f] + _mir(Pose.HEEL, acc["f"]).rotated(r)).y, (p.pos[f] + _mir(Pose.TOE, acc["f"]).rotated(r)).y)
+		var ank := origin + p.pos[f]
+		var key := "s%d" % k
+		acc["low"] = maxf(acc.get("low", -INF), sole)
+		if sole > -2.0:   # in contact
+			acc["sink"] = maxf(acc["sink"], sole)
+			if acc.has(key):
+				acc["slip"] += absf(ank.x - acc[key])
+				acc["n"] += 1
+			acc[key] = ank.x
+		else:
+			acc.erase(key)
+
+func _mir(v: Vector2, f: float) -> Vector2:
+	return Vector2(v.x * f, v.y)
+
+func _stance_run(secs: float, enemy: Enemy) -> Dictionary:
+	var acc := {"slip": 0.0, "n": 0, "sink": -INF, "f": 1.0}
+	var t := 0.0
+	while t < secs:
+		await get_tree().physics_frame
+		t += 1.0 / 60.0
+		if t < 0.8:
+			continue   # (gait spin-up)
+		if enemy:
+			acc["f"] = enemy.facing
+			_feet(enemy._pose, enemy.root_pos, acc)
+		else:
+			acc["f"] = pl.facing
+			_feet(pl.rig.pose, pl.global_position, acc)
+	acc["mean"] = acc["slip"] / maxf(1.0, acc["n"])
+	return acc
+
+func t_footslip() -> bool:
+	Game.level.load_room("Attic")
+	var start := Vector2(2.0 * Player.PPM, -10.0)
+	await _place(start)
+	pl.qa_run = false
+	inp = {"move": 1.0, "aim": Vector2.RIGHT}
+	var walk := await _stance_run(2.6, null)
+	pl.qa_run = true
+	await _place(start)
+	var run := await _stance_run(1.8, null)
+	run["v"] = pl.velocity.x
+	pl.qa_run = false
+	inp = {"aim": Vector2.RIGHT}
+	await wait(1.0)
+	var stand := await _stance_run(1.5, null)
+	await _place(start)
+	var e: Enemy = Game.main.spawn_enemy(start + Vector2(420, 0), "")
+	await wait(0.3)
+	var ex := e.root_pos.x
+	var ew := await _stance_run(3.0, e)
+	ew["moved"] = e.root_pos.x - ex
+	var txt := []
+	for x in [["walk", walk], ["run", run], ["stand", stand], ["enemy walk", ew]]:
+		txt.append("%s slip %.2f px/frame (%d stance frames), sink %.1f px, lowest sole %.1f" % [x[0], x[1]["mean"], x[1]["n"], x[1]["sink"], x[1].get("low", -99.0)])
+	detail = ", ".join(txt) + ", enemy moved %.0f px, run speed %.0f px/s" % [ew["moved"], run["v"]]
+	return walk["mean"] < 0.6 and run["mean"] < 1.2 and stand["mean"] < 0.2 and ew["mean"] < 0.6 and walk["sink"] < 1.5 and run["sink"] < 2.5
+
+## A plain jump landing (not the mocap leap) compresses the legs: hip drop below the standing height.
+func t_landing() -> bool:
+	inp = {"aim": Vector2.RIGHT}
+	await wait(0.6)
+	var p := pl.rig.pose
+	var stand_y: float = p.pos[SkeletonDef.HIPS].y
+	inp = {"jump": true, "aim": Vector2.RIGHT}
+	await wait(0.1)
+	inp = {"aim": Vector2.RIGHT}
+	var drop := 0.0
+	var landed := false
+	var t_land := 0.0
+	var t := 0.0
+	var settle := 0.0
+	while t < 2.0:
+		await get_tree().physics_frame
+		t += 1.0 / 60.0
+		if not landed and pl.is_on_floor() and t > 0.2:
+			landed = true
+			t_land = t
+		if landed:
+			var d: float = p.pos[SkeletonDef.HIPS].y - stand_y
+			drop = maxf(drop, d)
+			if t - t_land > 0.9:
+				settle = maxf(settle, absf(d))
+	detail = "landing hip drop %.1f px (%.0f%% of leg), still off %.2f px 0.9 s after touchdown" % [drop, 100.0 * drop / (0.49 * SkeletonDef.H), settle]
+	return landed and drop > 3.0 and settle < 0.5
