@@ -54,7 +54,7 @@ func _ready() -> void:
 	if _lab:
 		for k in _lab[2]:
 			if Game.arg(k) == "":
-				Game._args[k] = _lab[2][k]
+				Game.set_arg(k, _lab[2][k])
 	var start := Game.arg("room") if Game.arg("room") != "" and not _lab else "Lobby"
 	level.load_room(start)
 	player.position = level.player_spawn

@@ -59,7 +59,10 @@ var _punch_c := Vector2.ZERO
 var _kick_c := Vector2.ZERO
 var _fade_t := 0.0
 var _fade_len := 0.0
-var _sig := 0
+var _sig_a := 0   # change signature of the overlay state (see _signature)
+var _sig_b := 0
+var _sig_room := ""
+var _fps_ver := 0
 var _ms := 16.7
 var _btn: Array[Rect2] = []
 var _overlay := Control.new()
@@ -91,7 +94,7 @@ func _layout() -> void:
 	_kick_c = Vector2(s.x - 395.0, s.y - 280.0)
 	_btn[0] = Rect2(s.x - 292, 14, 130, 50)
 	_btn[1] = Rect2(s.x - 146, 14, 130, 50)
-	_sig = -1
+	_sig_a = -1
 
 func _press_button(p: Vector2) -> bool:
 	for k in _btn.size():
@@ -202,14 +205,22 @@ func _process(delta: float) -> void:
 	if _fps_t > 0.5:
 		_fps_t = 0.0
 		_fps_str = "%d fps  %.1f ms  kills %d" % [Engine.get_frames_per_second(), _ms, Game.player.kills]
+		_fps_ver += 1
 	if _fade_t > 0.0:
 		_fade_t -= delta
-	# redraw only on change (the HUD used to redraw every frame)
-	var sig := hash([_stick_i, _pos.round() if _stick_i != -1 else Vector2.ZERO, running, tap, tap_pos.round() if tap else Vector2.ZERO,
-		_fire_i, jump, grab, punch, kick, grab_drag.round() if grab else Vector2.ZERO, _fps_str, _size, Game.level.room])
-	if sig != _sig or _msg_t > -0.1 or _fade_t > -0.05:
-		_sig = sig
+	# redraw only on change (the HUD used to redraw every frame); _size changes reset _sig_a in _layout
+	var a := _xy(_pos if _stick_i != -1 else Vector2.ZERO) | _xy(tap_pos if tap else Vector2.ZERO) << 32
+	var b := _xy(grab_drag if grab else Vector2.ZERO) | (_fps_ver & 0xFFFF) << 32 | (int(running) | int(tap) << 1 | int(jump) << 2 | int(grab) << 3 | int(punch) << 4 | int(kick) << 5) << 48 \
+		| (_stick_i + 1) << 54 | (_fire_i + 1) << 58
+	if a != _sig_a or b != _sig_b or Game.level.room != _sig_room or _msg_t > -0.1 or _fade_t > -0.05:
+		_sig_a = a
+		_sig_b = b
+		_sig_room = Game.level.room
 		_overlay.queue_redraw()
+
+## A point as 2 x 16 bits (rounded): exact, no allocation (the old per-frame hash([...]) built an Array).
+static func _xy(v: Vector2) -> int:
+	return (roundi(v.x) & 0xFFFF) | (roundi(v.y) & 0xFFFF) << 16
 
 ## Room change: black fade out over t, back in over t.
 func fade(t: float) -> void:

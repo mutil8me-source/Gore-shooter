@@ -146,15 +146,21 @@ func _ready() -> void:
 	_linked.resize(S.COUNT)
 	_prev.resize(S.COUNT)
 	_ray.collision_mask = Game.LAYER_WORLD
+	_block_q.collision_mask = Game.LAYER_WORLD | Game.LAYER_PROP
 	phase = randf()
 	_apply_pose(0.0)
 
 ## Off-screen culling: enemies well outside the view stop thinking/animating;
 ## settled off-screen corpses are frozen (no physics cost) until seen again.
+static var _view_frame := -1
+static var _view := Rect2()
 func _update_sleep() -> void:
-	var cam := Game.player.cam
-	var half := get_viewport().get_visible_rect().size / cam.zoom * 0.5 + Vector2(SLEEP_MARGIN, SLEEP_MARGIN)
-	var view := Rect2(cam.get_screen_center_position() - half, half * 2.0)
+	if _view_frame != Engine.get_physics_frames():   # one camera rect shared by all enemies of this tick
+		_view_frame = Engine.get_physics_frames()
+		var cam := Game.player.cam
+		var half := get_viewport().get_visible_rect().size / cam.zoom * 0.5 + Vector2(SLEEP_MARGIN, SLEEP_MARGIN)
+		_view = Rect2(cam.get_screen_center_position() - half, half * 2.0)
+	var view := _view
 	var at := root_pos if alive else parts[0].global_position
 	var far := not view.has_point(at)
 	if alive:
@@ -201,7 +207,7 @@ func _think(delta: float) -> void:
 		if absf(d.x) < 950.0 and absf(d.y) < 220.0 and absf(d.x) > 55.0:
 			_set_facing(signf(d.x))
 			# walk unless blocked by a wall or a ledge
-			if not _blocked(space, facing) and _cast(space, Vector2(facing * 30.0, -10), Vector2(facing * 30.0, 70)):
+			if not _walk_blocked(space) and _cast(space, Vector2(facing * 30.0, -10), Vector2(facing * 30.0, 70)):
 				target_speed = WALK_SPEED
 	var speed := lerpf(amp * WALK_SPEED, target_speed, clampf(delta * 4.0, 0.0, 1.0)) * (0.3 if stagger > 0.0 else 1.0)
 	amp = speed / WALK_SPEED
@@ -223,13 +229,26 @@ func _think(delta: float) -> void:
 
 var _hit_y := 0.0
 const BLOCK_REACH := 30.0
+const BLOCK_Y := [-18.0, -45.0, -75.0]   # knee, waist, chest
 const BLOCK_MIN_MASS := 5.0   # kg: a prop this heavy (table, crate, shelf) stops an enemy; a stray plank doesn't
 var _block_q := PhysicsRayQueryParameters2D.new()
+var _blk := false
+var _blk_t := -1000
+var _blk_dir := 0.0
 ## Something in the way ahead (a wall, a fixture or a piece of furniture at knee, waist or chest
 ## height)? The enemy then stops walking and stands (it neither walks in place nor shoves it).
+## _blocked() for the walking direction. A standing enemy (not moving, no knockback) re-checks only
+## every 0.1 s instead of 3 rays every tick; a walking one checks every tick.
+func _walk_blocked(space: PhysicsDirectSpaceState2D) -> bool:
+	var t := Time.get_ticks_msec()
+	if amp > 0.02 or kb != 0.0 or facing != _blk_dir or t - _blk_t > 100:
+		_blk_t = t
+		_blk_dir = facing
+		_blk = _blocked(space, facing)
+	return _blk
+
 func _blocked(space: PhysicsDirectSpaceState2D, dir: float) -> bool:
-	_block_q.collision_mask = Game.LAYER_WORLD | Game.LAYER_PROP
-	for y in [-18.0, -45.0, -75.0]:
+	for y in BLOCK_Y:
 		_block_q.from = root_pos + Vector2(0, y)
 		_block_q.to = root_pos + Vector2(dir * BLOCK_REACH, y)
 		var hit := space.intersect_ray(_block_q)

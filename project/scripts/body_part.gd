@@ -56,6 +56,7 @@ var attached := true            # still connected to the torso of its owner
 var dmg: Damage = null           # inner layers; null until first damaged
 var shift := Vector2.ZERO       # body origin (centroid) in segment coordinates
 var _shape := PackedVector2Array()   # clipped silhouette, facing right
+var _hull := PackedVector2Array()    # its convex hull (closed), cached: shapes and every bullet use it
 var _cs := CollisionShape2D.new()
 
 func setup(i: int, enemy_: Enemy, palette_: Dictionary) -> void:
@@ -104,6 +105,7 @@ func set_facing(f: float) -> void:
 ## Recomputes silhouette, proportional mass and the clipped wound list.
 func _refresh() -> void:
 	_shape = BodyDraw.clipped(kind, lo, hi, axis)
+	_hull = Geometry2D.convex_hull(_shape)
 	shift = BodyDraw.centroid(_shape)
 	mass = SkeletonDef.mass(idx) * BodyDraw.area(_shape) / BodyDraw.area(BodyDraw.outline(kind))
 	if dmg:
@@ -117,7 +119,7 @@ func _refresh() -> void:
 	queue_redraw()
 
 func _apply_shapes() -> void:
-	var h := Geometry2D.convex_hull(_shape)
+	var h := _hull.duplicate()
 	h.remove_at(h.size() - 1)
 	for i in h.size():
 		h[i] -= shift
@@ -158,7 +160,7 @@ func take_hit(point: Vector2, vel: Vector2) -> Dictionary:
 	_inner()
 	var b := a
 	var span := 0.0
-	var hull := Geometry2D.convex_hull(_shape)
+	var hull := _hull
 	for i in hull.size() - 1:
 		var x = Geometry2D.segment_intersects_segment(a + u * 0.3, a + u * 400.0, hull[i], hull[i + 1])
 		if x != null and (x - a).dot(u) > span:

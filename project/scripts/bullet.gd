@@ -39,7 +39,6 @@ func _physics_process(delta: float) -> void:
 	for guard in 6:
 		_q.from = from
 		_q.to = to
-		_q.exclude = exclude
 		var hit := space.intersect_ray(_q)
 		if hit.is_empty():
 			break
@@ -49,6 +48,7 @@ func _physics_process(delta: float) -> void:
 		if col is BodyPart:
 			var info: Dictionary = col.enemy.on_part_hit(col, p, velocity)
 			exclude.append(col.get_rid())
+			_q.exclude = exclude   # (the query copies the array: reassign after every change)
 			if not info["stopped"]:
 				velocity = info["vel"]
 				var left := (to - from).length() - (p - from).length()
@@ -59,6 +59,7 @@ func _physics_process(delta: float) -> void:
 		elif col.has_method("on_bullet"):   # wood: the round passes through (and may break it)
 			velocity = col.on_bullet(p, velocity)
 			exclude.append(col.get_rid())
+			_q.exclude = exclude
 			var left := (to - from).length() - (p - from).length()
 			from = p + velocity.normalized() * 0.3
 			to = from + velocity.normalized() * maxf(left, 1.0)

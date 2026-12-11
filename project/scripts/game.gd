@@ -31,11 +31,21 @@ static func arg(name: String) -> String:
 		_args["_"] = "1"
 		var tokens := OS.get_cmdline_user_args()
 		if OS.has_feature("web"):
-			tokens.append_array(str(JavaScriptBridge.eval("window.location.search", true)).trim_prefix("?").split("&"))
+			var search := str(JavaScriptBridge.eval("window.location.search", true)).trim_prefix("?")
+			if not search.is_empty():   # (an empty search must not become a dummy "" flag)
+				tokens.append_array(search.split("&", false))
 		for t in tokens:
-			var kv := t.trim_prefix("--").split("=")
+			var clean := t.trim_prefix("--")
+			if clean.is_empty():
+				continue
+			var kv := clean.split("=", true, 1)   # (a value may itself contain "=")
 			_args[kv[0]] = kv[1].uri_decode() if kv.size() > 1 else "1"
 	return _args.get(name, "")
+
+## Sets a flag/value (QA labs and presets) without touching the private table.
+static func set_arg(name: String, value: String) -> void:
+	arg(name)
+	_args[name] = value
 
 ## Random outcome with probability p; QA can force it with ?name=1 / ?name=0.
 static func roll(name: String, p: float) -> bool:

@@ -105,7 +105,8 @@ var _melee_was := false
 var melee := 0                        # 0 none, 1 punch, 2 kick
 var melee_t := 0.0
 var _melee_hit := false
-var _mq := PhysicsShapeQueryParameters2D.new()
+var _mq := PhysicsShapeQueryParameters2D.new()   # melee strike query (one reused circle)
+var _sq := PhysicsRayQueryParameters2D.new()     # muzzle clearance ray
 var _q := PhysicsRayQueryParameters2D.new()
 
 func _ready() -> void:
@@ -116,6 +117,10 @@ func _ready() -> void:
 	floor_snap_length = 8.0
 	floor_max_angle = deg_to_rad(50)
 	_q.collision_mask = Game.LAYER_WORLD
+	_sq.collision_mask = Game.LAYER_WORLD | Game.LAYER_ENEMY
+	var circle := CircleShape2D.new()
+	circle.radius = MELEE_R
+	_mq.shape = circle
 	var cap := CapsuleShape2D.new()
 	cap.radius = 0.06 * H
 	cap.height = 0.96 * H
@@ -694,9 +699,6 @@ func _strike() -> void:
 	var at := global_position + rig.transform * tip
 	var dir := Vector2(facing, -0.15 if melee == 1 else -0.3).normalized()
 	var mom := (PUNCH_P if melee == 1 else KICK_P)
-	var c := CircleShape2D.new()
-	c.radius = MELEE_R
-	_mq.shape = c
 	_mq.transform = Transform2D(0.0, at)
 	_mq.collision_mask = Game.LAYER_ENEMY | Game.LAYER_PROP
 	var hit_e := {}
@@ -737,17 +739,15 @@ func _tuck_arms(p: Pose) -> void:
 func _shoot() -> void:
 	# do not spawn bullets inside walls: trace from shoulder to muzzle first;
 	# point blank: an enemy between shoulder and muzzle is shot from the shoulder
-	_q.from = global_position + rig.transform * rig.pose.pos[SkeletonDef.R_ARM]
-	_q.to = muzzle_pos
-	_q.collision_mask = Game.LAYER_WORLD | Game.LAYER_ENEMY
-	var hit := get_world_2d().direct_space_state.intersect_ray(_q)
-	_q.collision_mask = Game.LAYER_WORLD
+	_sq.from = global_position + rig.transform * rig.pose.pos[SkeletonDef.R_ARM]
+	_sq.to = muzzle_pos
+	var hit := get_world_2d().direct_space_state.intersect_ray(_sq)
 	var b := Bullet.new()
 	b.velocity = aim.rotated(randf_range(-0.012, 0.012)) * Bullet.SPEED
 	if hit.is_empty():
 		b.position = muzzle_pos
 	elif hit["collider"] is BodyPart:
-		b.position = _q.from
+		b.position = _sq.from
 	else:
 		b.position = hit["position"] - aim * 2.0
 	b.exclude.append(get_rid())

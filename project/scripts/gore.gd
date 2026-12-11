@@ -14,6 +14,8 @@ const ROPE_N := 22                # points per intestine
 const ROPE_SEG := 2.4             # px between points
 const ROPE_PAYOUT := 0.07         # s per new point leaving the wound
 const ROPE_W := 4.0
+const ROPE_REST := 20             # quiet frames before a rope sleeps (wakes if its anchor moves or it pays out)
+const ROPE_QUIET := 0.0004        # px^2 per step
 const MAX_PIECES := 24
 const GUT := Color(0.78, 0.4, 0.36)
 
@@ -26,6 +28,8 @@ var _p := PackedVector2Array()
 var _o := PackedVector2Array()
 var _n := PackedInt32Array()      # active points per rope (0 = free)
 var _pay := PackedFloat32Array()
+var _rest := PackedByteArray()    # frames a rope has been (nearly) motionless; >= ROPE_REST = asleep, skipped
+var _held := PackedByteArray()    # 1 while the rope hangs from a live anchor
 var _anchor: Array[BodyPart] = []
 var _local := PackedVector2Array()
 var _rope_i := 0
@@ -54,6 +58,8 @@ func _ready() -> void:
 	_o.resize(MAX_ROPES * ROPE_N)
 	_n.resize(MAX_ROPES)
 	_pay.resize(MAX_ROPES)
+	_rest.resize(MAX_ROPES)
+	_held.resize(MAX_ROPES)
 	_local.resize(MAX_ROPES)
 	_anchor.resize(MAX_ROPES)
 	_line.resize(ROPE_N)
@@ -104,6 +110,7 @@ func spill(part: BodyPart, pos: Vector2, dir: Vector2) -> bool:
 	_local[r] = part.to_local(pos)
 	_n[r] = 1
 	_pay[r] = 0.0
+	_rest[r] = 0
 	_p[r * ROPE_N] = pos
 	_o[r * ROPE_N] = pos - dir * 1.5
 	return true
@@ -128,20 +135,23 @@ func _physics_process(delta: float) -> void:
 				_frags[i].visible = false
 	var g := Vector2(0.0, Game.GRAVITY * delta * delta)
 	var rects := Game.level.rects
-	var any := false
+	var moved := false
 	for r in MAX_ROPES:
 		var n := _n[r]
 		if n == 0:
 			continue
-		any = true
 		var base := r * ROPE_N
 		var a := _anchor[r]
 		var held := is_instance_valid(a)
+		var asleep := _rest[r] >= ROPE_REST
 		if held:
 			var ap := a.to_global(_local[r])
+			if asleep and ap.distance_squared_to(_p[base]) > 0.01:   # the body it hangs from moved
+				asleep = false
 			_pay[r] += delta
 			if _pay[r] > ROPE_PAYOUT and n < ROPE_N:
 				_pay[r] = 0.0
+				asleep = false
 				# new loop squeezes out of the wound: shift the chain outward
 				for k in range(n, 0, -1):
 					_p[base + k] = _p[base + k - 1]
@@ -150,6 +160,12 @@ func _physics_process(delta: float) -> void:
 				_n[r] = n
 			_p[base] = ap
 			_o[base] = ap
+		elif _held[r] != 0:   # the anchor is gone (piece removed): fall
+			asleep = false
+		_held[r] = 1 if held else 0
+		if asleep:
+			continue
+		moved = true
 		# verlet integration
 		for k in range(1 if held else 0, n):
 			var i := base + k
@@ -171,6 +187,7 @@ func _physics_process(delta: float) -> void:
 					_p[i] += c
 					_p[i + 1] -= c
 		# level collision: push out of solid rects (top surface), with friction
+		var shift := 0.0
 		for k in n:
 			var i := base + k
 			for rc in rects:
@@ -178,7 +195,10 @@ func _physics_process(delta: float) -> void:
 					_p[i].y = rc.position.y - 0.1
 					_o[i].x = lerpf(_o[i].x, _p[i].x, 0.6)
 					break
-	if any:
+			shift = maxf(shift, _p[i].distance_squared_to(_o[i]) if k > 0 or not held else 0.0)
+		# a full-length rope that barely moved for a while goes to sleep
+		_rest[r] = _rest[r] + 1 if n == ROPE_N and shift < ROPE_QUIET and _rest[r] < 255 else 0
+	if moved:
 		queue_redraw()
 
 func _draw() -> void:
