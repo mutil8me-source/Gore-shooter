@@ -676,6 +676,7 @@ func _layers(p: Pose, delta: float) -> void:
 	var moved := (global_position.x - _last_x) * facing
 	_last_x = global_position.x
 	p.plant = upright and on and absf(moved) < 40.0
+	p.kick_leg = melee == 2
 	p.ground_dx = moved if absf(moved) < 40.0 else 0.0
 
 ## PUNCH / KICK buttons: press starts a move (not mid-move, not while flipping,

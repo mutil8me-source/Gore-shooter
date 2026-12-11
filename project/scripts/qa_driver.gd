@@ -257,7 +257,7 @@ func t_flipgrab() -> bool:
 ## doors: walk out of the garage into the workshop and back. Persistence: a
 ## killed enemy stays dead, broken furniture stays gone; the carried crate comes along.
 func t_rooms() -> bool:
-	Game.level.load_room("Attic")
+	Game.level.load_room("Garage")
 	await wait(0.3)
 	var foes0 := Game.enemies.size()
 	Game.enemies[0].die(null, Vector2.ZERO, Vector2.ZERO)
@@ -976,6 +976,9 @@ func _feet(p: Pose, origin: Vector2, acc: Dictionary) -> void:
 		var r := p.rot[f]
 		soles[k] = maxf((p.pos[f] + _mir(Pose.HEEL, acc["f"]).rotated(r)).y, (p.pos[f] + _mir(Pose.TOE, acc["f"]).rotated(r)).y)
 	acc["low"] = maxf(acc.get("low", -INF), maxf(soles[0], soles[1]))
+	var hr: float = p.rot[SkeletonDef.HEAD] * acc["f"]   # head pitch range (gaze steadiness)
+	acc["h0"] = minf(acc.get("h0", INF), hr)
+	acc["h1"] = maxf(acc.get("h1", -INF), hr)
 	for k in 2:   # the supporting foot: the lower one, on the floor (a skimming swing foot is not a stance)
 		var key := "s%d" % k
 		var ank: float = origin.x + p.pos[SkeletonDef.R_FOOT + 3 * k].x
@@ -1031,7 +1034,7 @@ func t_footslip() -> bool:
 	ew["moved"] = e.root_pos.x - ex
 	var txt := []
 	for x in [["walk", walk], ["run", run], ["stand", stand], ["enemy walk", ew]]:
-		txt.append("%s slip %.2f px/frame (%d stance frames), sink %.1f px, lowest sole %.1f" % [x[0], x[1]["mean"], x[1]["n"], x[1]["sink"], x[1].get("low", -99.0)])
+		txt.append("%s slip %.2f px/frame (%d stance frames), sink %.1f px, lowest sole %.1f, head pitch range %.1f deg" % [x[0], x[1]["mean"], x[1]["n"], x[1]["sink"], x[1].get("low", -99.0), rad_to_deg(x[1]["h1"] - x[1]["h0"])])
 	detail = ", ".join(txt) + ", enemy moved %.0f px, run speed %.0f px/s" % [ew["moved"], run["v"]]
 	return walk["mean"] < 0.6 and run["mean"] < 1.2 and stand["mean"] < 0.2 and ew["mean"] < 0.6 and walk["sink"] < 1.5 and run["sink"] < 2.5
 

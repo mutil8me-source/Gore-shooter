@@ -216,7 +216,7 @@ func _finish(facing: float, hip_y: float, delta := 0.0) -> void:
 	if delta > 0.0 and (plant or _plant_w[0] > 0.0 or _plant_w[1] > 0.0):
 		if plant:
 			y += squash * SQUASH_DEPTH
-		_plant(y, delta)
+		_plant(y, delta, facing)
 	_last_y = y
 	for i in S.COUNT:
 		_last[i] = rot[i]
@@ -233,10 +233,12 @@ const SQUASH_DEPTH := 0.16 * H    # px hip drop at squash 1
 const LAND_K := 170.0             # landing compression spring (1/s^2) ...
 const LAND_C := 15.0              # ... and damping (1/s): ~0.25 s dip, one small rebound
 const SMOOTH_W := 16.0            # 1/s spring that eases out a snap (~0.15 s)
-const SNAP_W := 18.0              # rad/s: a clip segment turning faster than this is a snap
+const SNAP_W := 30.0              # rad/s: a clip segment turning faster than this is a snap
 const L_THIGH := 0.245 * H
 const L_SHIN := 0.246 * H
 var plant := false                # feet may plant (upright on the ground)
+var kick_leg := false             # the right leg is kicking: never planted
+var _plant_f := 1.0
 var ground_dx := 0.0              # body travel this frame (px): planted feet stay put in the world
 var tilt := 0.0                   # extra trunk lean (rad): speed + acceleration
 var coil := 0.0                   # trunk coil (-) / whip (+) of a punch, kick or throw (rad)
@@ -264,7 +266,7 @@ func _layers(delta: float) -> void:
 			squash = 0.0
 			_squash_v = 0.0
 	var t := tilt + 0.5 * maxf(squash, 0.0)   # (the hips drop in _finish; the planted legs bend to it)
-	rot[S.HIPS] += t * 0.5 - 0.25 * coil
+	rot[S.HIPS] += t * 0.5 - (0.0 if kick_leg else 0.25 * coil)   # (a kick keeps its hip line: the reach stays the clip's)
 	rot[S.SPINE] += t * 0.8 + 0.5 * coil
 	rot[S.CHEST] += t + coil
 	if stab > 0.0:
@@ -291,14 +293,20 @@ func _layers(delta: float) -> void:
 ## where it touched down (it slides back by ground_dx each frame) with its sole on the floor; the
 ## leg reaches it by two-bone IK over the clip's leg. It lets go (blending back over ~80 ms) when the
 ## foot lifts or the clip leg has moved too far away, and re-plants at its next contact.
-func _plant(y: float, delta: float) -> void:
+func _plant(y: float, delta: float, facing: float) -> void:
+	if facing != _plant_f:   # turned round: the old footholds are on the wrong side
+		_plant_f = facing
+		_lock[0] = 0
+		_lock[1] = 0
+		_plant_w[0] = 0.0
+		_plant_w[1] = 0.0
 	var sole := [0.0, 0.0]
 	for k in 2:
 		var f := S.R_FOOT + 3 * k
 		sole[k] = maxf((pos[f] + HEEL.rotated(rot[f])).y, (pos[f] + TOE.rotated(rot[f])).y) + y
 	for k in 2:
 		var f := S.R_FOOT + 3 * k
-		var on: bool = plant and sole[k] > -SOLE_SNAP and sole[k] >= sole[1 - k] - 1.0
+		var on: bool = plant and sole[k] > -SOLE_SNAP and sole[k] >= sole[1 - k] - 1.0 and not (k == 0 and kick_leg)
 		if _plant_w[k] > 0.0:
 			_plant_x[k] -= ground_dx
 		if _lock[k] and (not on or absf(_plant_x[k] - pos[f].x) > PLANT_MAX):

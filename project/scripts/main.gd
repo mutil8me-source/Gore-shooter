@@ -42,6 +42,7 @@ func _ready() -> void:
 		get_tree().quit()
 		return
 	Game.enemies.clear()
+	Pose.stride(1.0)   # (builds the gait stride table once, at load)
 	Game.level = level
 	add_child(level)
 	Game.blood = Blood.new()
