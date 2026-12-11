@@ -11,6 +11,7 @@ for s in bodies throwhit throwbody flinch punch kick; do t $s --lab=one; done
 t spray --lab=heart
 t headdecor --lab=one
 t throwcorpse --lab=one
+t ropes --lab=one
 t corpserest --lab=one
 for l in helmet pierce; do
   out=$(timeout 60 $G --headless --path project -- --lab=$l 2>&1 | grep -E "\[autotest\] (helmet|hit)" | tr '\n' ' ')

@@ -930,4 +930,39 @@ func t_perf() -> bool:
 		pr += s_pr
 		n += k
 	detail = "mean per frame: proc %.3f ms, phys %.3f ms | %s" % [1000.0 * pr / n, 1000.0 * ph / n, " | ".join(out)]
+	var g: Gore = Game.gore
+	var live := 0
+	var asleep := 0
+	for r in Gore.MAX_ROPES:
+		live += 1 if g._n[r] > 0 else 0
+		asleep += 1 if g._n[r] > 0 and g._rest[r] >= Gore.ROPE_REST else 0
+	detail += " | ropes %d, asleep %d" % [live, asleep]
 	return n > 100
+
+## Intestine ropes sleep once they are still (no verlet / rect scans) and wake when needed:
+## the body they hang from moves, or the anchor is removed (then the rope falls).
+func t_ropes() -> bool:
+	var e: Enemy = Game.enemies[0]
+	var g: Gore = Game.gore
+	e.die(null, Vector2.ZERO, Vector2.ZERO)
+	await wait(3.0)
+	var hips: BodyPart = e.parts[SkeletonDef.HIPS]
+	g.spill(hips, hips.global_position, Vector2.DOWN)
+	await wait(0.5)
+	var r := (g._rope_i + Gore.MAX_ROPES - 1) % Gore.MAX_ROPES
+	var t := 0.0
+	while g._rest[r] < Gore.ROPE_REST and t < 12.0:
+		await wait(0.25)
+		t += 0.25
+	var slept := g._rest[r] >= Gore.ROPE_REST
+	var tail: Vector2 = g._p[r * Gore.ROPE_N + g._n[r] - 1]
+	await wait(1.0)
+	var still: float = tail.distance_to(g._p[r * Gore.ROPE_N + g._n[r] - 1])
+	var h0 := hips.global_position
+	hips.apply_impulse(Vector2(9000, -9000))   # the body is moved: the rope must follow
+	await wait(0.6)
+	var moved := hips.global_position.distance_to(h0)
+	var woke: bool = g._rest[r] < Gore.ROPE_REST or g._p[r * Gore.ROPE_N + g._n[r] - 1].distance_to(tail) > 2.0
+	var anchor_ok: bool = g._p[r * Gore.ROPE_N].distance_to(hips.to_global(g._local[r])) < 3.0
+	detail = "slept after %.2f s, drift while asleep %.3f px, woke when the body moved=%s, root follows the wound %s (hips moved %.0f px)" % [t, still, woke, anchor_ok, moved]
+	return slept and still < 0.5 and woke and anchor_ok
