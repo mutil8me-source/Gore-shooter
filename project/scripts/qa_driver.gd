@@ -902,3 +902,32 @@ func t_throwcorpse() -> bool:
 	var lighter: bool = (half["com"][0] as Vector2).length() > (full["com"][0] as Vector2).length() * 1.1
 	detail = "FULL " + c1[1] + " || HALF " + c2[1] + " || lighter flies faster=%s" % lighter
 	return c1[0] and c2[0] and lighter
+
+## Perf bench (no pass criteria beyond finishing): idle enemies, a burst of gunfire into a crowd,
+## melee, corpses and blood ropes settling. Prints the mean script cost per frame (ms).
+func t_perf() -> bool:
+	var ph := 0.0
+	var pr := 0.0
+	var n := 0
+	for i in 6:
+		Game.main.spawn_enemy(pl.global_position + Vector2(260 + 70 * i, 0), "")
+	var t := 0.0
+	var phases := [["idle", 3.0, {"aim": Vector2.RIGHT}], ["fire", 4.0, {"fire": true, "aim": Vector2.RIGHT}], ["melee", 2.0, {"punch": true, "aim": Vector2.RIGHT, "move": 1.0}], ["corpses", 6.0, {"aim": Vector2.RIGHT}]]
+	var out := []
+	for ph_i in phases:
+		inp = ph_i[2]
+		var s_ph := 0.0
+		var s_pr := 0.0
+		var k := 0
+		var end := Time.get_ticks_msec() + int(ph_i[1] * 1000.0)
+		while Time.get_ticks_msec() < end:
+			await get_tree().process_frame
+			s_pr += Performance.get_monitor(Performance.TIME_PROCESS)
+			s_ph += Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS)
+			k += 1
+		out.append("%s proc %.2f phys %.2f" % [ph_i[0], 1000.0 * s_pr / k, 1000.0 * s_ph / k])
+		ph += s_ph
+		pr += s_pr
+		n += k
+	detail = "mean per frame: proc %.3f ms, phys %.3f ms | %s" % [1000.0 * pr / n, 1000.0 * ph / n, " | ".join(out)]
+	return n > 100
