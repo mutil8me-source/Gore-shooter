@@ -108,6 +108,14 @@ var _melee_hit := false
 var _mq := PhysicsShapeQueryParameters2D.new()   # melee strike query (one reused circle)
 var _sq := PhysicsRayQueryParameters2D.new()     # muzzle clearance ray
 var _q := PhysicsRayQueryParameters2D.new()
+var _anim_t := 0.0                    # procedural layers (round 6b): breathing clock,
+var _vx_was := 0.0                    # acceleration lean,
+var _accel_lean := 0.0
+var _last_x := 0.0                    # foot planting (body travel),
+var _on_was := true                   # landing compression,
+var _fall_v := 0.0
+var throw_t := 9.0                    # and the throw follow-through
+var throw_k := 0.0
 
 func _ready() -> void:
 	Game.player = self
@@ -268,7 +276,9 @@ func _move_step(delta: float, pressed: bool, released: bool) -> void:
 	if grab.mode != Grab.NONE:
 		if released:
 			if _grab_drag.length() > DRAG_THROW:   # slingshot: throw opposite to the drag
-				grab.release(-_grab_drag, clampf(_grab_drag.length() / DRAG_FULL, 0.2, 1.0))
+				throw_k = clampf(_grab_drag.length() / DRAG_FULL, 0.2, 1.0)
+				throw_t = 0.0
+				grab.release(-_grab_drag, throw_k)
 			else:
 				grab.release()
 	elif _grab and not _grab_lock and (pressed or not grounded) and state != ROLL:
@@ -505,8 +515,8 @@ func _set_state(s: int) -> void:
 ## Gait phases and the GROUND / LEAP / LAND state machine.
 func _animate(delta: float, running: bool) -> void:
 	var spd := absf(velocity.x)
-	amp = lerpf(amp, clampf(spd / (1.6 * PPM), 0.0, 1.25), clampf(delta * 8.0, 0.0, 1.0))
-	phase += velocity.x * facing * delta / lerpf(0.7 * H, 1.2 * H, clampf(spd / MAX_SPEED, 0.0, 1.0))
+	amp = lerpf(amp, clampf(spd / (1.6 * PPM), 0.0, 1.5), clampf(delta * 8.0, 0.0, 1.0))
+	phase += velocity.x * facing * delta / Pose.stride(amp)   # the supporting foot moves with the floor
 	var was := run_w
 	run_w = move_toward(run_w, 1.0 if running and is_on_floor() and state <= LAND_STOP else 0.0, delta * 5.0)
 	if was == 0.0 and run_w > 0.0:
@@ -614,6 +624,7 @@ func _update_rig(delta: float) -> void:
 			p.hand_r = sh + stock + aim_r * 0.24 * H + down * 0.03 * H
 	if melee != 0:
 		_melee_pose(p)
+	_layers(p, delta)
 	p.finish(facing, delta)
 	var sh := p.pos[SkeletonDef.R_ARM]
 	var stock_fr := Vector2(sh.x * facing, sh.y) + stock
@@ -632,6 +643,40 @@ func _update_rig(delta: float) -> void:
 	rig.queue_redraw()
 	var gun_w := rig.transform * rig.gun_to
 	muzzle_pos = global_position + gun_w
+
+## Procedural layers over the mocap: landing compression, foot planting, speed / acceleration
+## lean, kinetic-chain trunk coil (punch, kick, throw), head stabilisation, breathing, smoothing.
+func _layers(p: Pose, delta: float) -> void:
+	var upright := state <= LAND_STOP and spin == 0.0
+	var on := is_on_floor()
+	if on and not _on_was and upright:   # touchdown: the mocap landings already absorb most of it
+		p.land(_fall_v * (1.0 if state == GROUND else 0.35))
+	if not on:
+		_fall_v = velocity.y
+	_on_was = on
+	_anim_t += delta
+	p.breath = sin(_anim_t * 1.7) * 0.025 * (1.0 - clampf(amp, 0.0, 1.0)) if upright else 0.0
+	var ax := (velocity.x - _vx_was) / delta * facing
+	_vx_was = velocity.x
+	_accel_lean = lerpf(_accel_lean, clampf(ax / ACCEL, -1.0, 1.0) * 0.08 if on else 0.0, clampf(delta * 8.0, 0.0, 1.0))
+	p.tilt = (_accel_lean + 0.05 * absf(velocity.x) / RUN_SPEED * (1.0 - run_w)) if upright else 0.0
+	var c := 0.0
+	if melee != 0:   # wind-up, then the whip through the strike (over the 86_01 clip)
+		var u := melee_t / (PUNCH_T if melee == 1 else KICK_T)
+		var us: float = MocapData.PUNCH_STRIKE if melee == 1 else MocapData.KICK_STRIKE
+		c = (-0.12 * sin(PI * u / us) if u < us else 0.2 * sin(PI * (u - us) / (1.0 - us))) * (1.0 if melee == 1 else 0.5) * _melee_w()
+	elif grab.mode != Grab.NONE and _grab and _grab_drag.length() > DRAG_THROW:   # throw wind-up with the drag
+		c = -0.16 * clampf(_grab_drag.length() / DRAG_FULL, 0.0, 1.0)
+	throw_t += delta
+	if throw_t < 0.35:   # follow-through after a throw
+		c += 0.24 * throw_k * sin(PI * throw_t / 0.35)
+	p.coil = c
+	p.stab = 0.65 if upright and state != LEAP else 0.0
+	p.smooth = true
+	var moved := (global_position.x - _last_x) * facing
+	_last_x = global_position.x
+	p.plant = upright and on and absf(moved) < 40.0
+	p.ground_dx = moved if absf(moved) < 40.0 else 0.0
 
 ## PUNCH / KICK buttons: press starts a move (not mid-move, not while flipping,
 ## rolling, climbing or hanging; punching needs a free hand: not while carrying).

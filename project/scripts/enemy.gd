@@ -125,6 +125,7 @@ var _prev: Array[Transform2D] = []
 var _lin := PackedVector2Array()
 var _ang := PackedFloat32Array()
 var _breath := 0.0
+var _last_root_x := 0.0
 var _ray := PhysicsRayQueryParameters2D.new()
 
 func _ready() -> void:
@@ -217,7 +218,7 @@ func _think(delta: float) -> void:
 	if kb != 0.0 and _blocked(space, signf(kb)):
 		kb = 0.0
 	root_pos.x += dx
-	phase += speed * delta / (S.STEP_LENGTH * 2.0 * S.H)
+	phase += speed * delta / Pose.stride(amp)   # (the supporting foot moves with the floor)
 	# ground snap / fall
 	if _cast(space, Vector2(0, -30), Vector2(0, 40)) and vy >= 0.0:
 		root_pos.y = _hit_y
@@ -278,7 +279,10 @@ func _react_step(delta: float) -> void:
 
 func _apply_pose(delta: float) -> void:
 	_pose.breath = sin(_breath * 1.6) * 0.02
-	_pose.walk(phase, amp, facing)
+	_pose.plant = vy == 0.0   # feet planted while walking (no skating); kb shoves slide them
+	_pose.ground_dx = (root_pos.x - _last_root_x) * facing if absf(root_pos.x - _last_root_x) < 40.0 else 0.0
+	_last_root_x = root_pos.x
+	_pose.walk(phase, amp, facing, delta)
 	for i in S.COUNT:
 		var p := parts[i]
 		if not p.driven:

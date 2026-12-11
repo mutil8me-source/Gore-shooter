@@ -970,19 +970,21 @@ func t_ropes() -> bool:
 ## Foot contact quality of the player's walk / run and an enemy's walk: per stance frame, how far
 ## the planted ankle slides (px) and how deep the sole sinks below the floor (px).
 func _feet(p: Pose, origin: Vector2, acc: Dictionary) -> void:
+	var soles := [0.0, 0.0]
 	for k in 2:
 		var f := SkeletonDef.R_FOOT + 3 * k
 		var r := p.rot[f]
-		var sole := maxf((p.pos[f] + _mir(Pose.HEEL, acc["f"]).rotated(r)).y, (p.pos[f] + _mir(Pose.TOE, acc["f"]).rotated(r)).y)
-		var ank := origin + p.pos[f]
+		soles[k] = maxf((p.pos[f] + _mir(Pose.HEEL, acc["f"]).rotated(r)).y, (p.pos[f] + _mir(Pose.TOE, acc["f"]).rotated(r)).y)
+	acc["low"] = maxf(acc.get("low", -INF), maxf(soles[0], soles[1]))
+	for k in 2:   # the supporting foot: the lower one, on the floor (a skimming swing foot is not a stance)
 		var key := "s%d" % k
-		acc["low"] = maxf(acc.get("low", -INF), sole)
-		if sole > -2.0:   # in contact
-			acc["sink"] = maxf(acc["sink"], sole)
+		var ank: float = origin.x + p.pos[SkeletonDef.R_FOOT + 3 * k].x
+		if soles[k] > -2.0 and soles[k] >= soles[1 - k] - 0.5:
+			acc["sink"] = maxf(acc["sink"], soles[k])
 			if acc.has(key):
-				acc["slip"] += absf(ank.x - acc[key])
+				acc["slip"] += absf(ank - acc[key])
 				acc["n"] += 1
-			acc[key] = ank.x
+			acc[key] = ank
 		else:
 			acc.erase(key)
 

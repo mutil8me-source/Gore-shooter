@@ -69,9 +69,9 @@ static func rot_down(d: Vector2) -> float:
 	return atan2(-d.x, d.y)
 
 ## Walk/idle pose. amp 0 = standing, 1 = normal walk.
-func walk(phase: float, amp: float, facing: float) -> void:
+func walk(phase: float, amp: float, facing: float, delta := 0.0) -> void:
 	walk_angles(phase, amp)
-	_finish(facing, -S.HIP_HEIGHT * H if airborne else NAN)
+	_finish(facing, -S.HIP_HEIGHT * H if airborne else NAN, delta)
 
 ## Blends a mocap clip (flat MocapData array) at normalised time u into the
 ## current angles with weight w; returns the clip's hip lift in px.
@@ -151,7 +151,7 @@ func walk_angles(phase: float, amp: float) -> void:
 			knee = (70.0 if k == 0 else 35.0) * air_t + 6.0
 		else:
 			hip = lerpf(2.0, curve(HIP, ph), amp)
-			knee = lerpf(4.0, curve(KNEE, ph), amp)
+			knee = lerpf(4.0, curve(KNEE, ph), clampf(amp * 1.6, 0.0, maxf(amp, 1.0)))   # (a slow walk still lifts the swing foot)
 			ank = lerpf(2.0, curve(ANKLE, ph), amp)
 		_leg(S.R_THIGH + 3 * k, deg_to_rad(hip), deg_to_rad(knee), deg_to_rad(ank))
 		# counter-swing: right arm follows the left leg
@@ -168,7 +168,8 @@ func finish(facing: float, delta: float) -> void:
 		var k := smoothstep(0.0, 1.0, _fade_t / _fade)
 		for i in S.COUNT:
 			rot[i] = lerp_angle(rot[i], _snap[i], k)
-	_finish(facing, -S.HIP_HEIGHT * H if airborne and lift_w <= 0.0 else NAN)
+	_layers(delta)
+	_finish(facing, -S.HIP_HEIGHT * H if airborne and lift_w <= 0.0 else NAN, delta)
 
 func _leg(i: int, hip: float, knee: float, ank: float) -> void:
 	rot[i] = -hip
@@ -176,15 +177,13 @@ func _leg(i: int, hip: float, knee: float, ank: float) -> void:
 	rot[i + 2] = rot[i + 1] - ank
 
 ## FK + optional arm IK + grounding (lowest heel/toe on y = 0 unless hip_y is given) + mirroring.
-func _finish(facing: float, hip_y: float) -> void:
+func _finish(facing: float, hip_y: float, delta := 0.0) -> void:
 	if react.size() == S.COUNT:
 		for i in S.COUNT:
 			_acc[i] = react[i] + (_acc[S.PARENT[i]] if i > 0 else 0.0)
 			rot[i] += _acc[i]
 	pos[S.HIPS] = Vector2.ZERO
-	for i in range(1, S.COUNT):
-		var p := S.PARENT[i]
-		pos[i] = pos[p] + S.OFF[i].rotated(rot[p])
+	_fk()
 	if ik:
 		var near := pos[S.R_ARM]
 		for k in (2 if ik_l else 1):
@@ -214,6 +213,10 @@ func _finish(facing: float, hip_y: float) -> void:
 			y = lerpf(y, lift, lift_w)
 	if _fade_t > 0.0:
 		y = lerpf(y, _snap_y, smoothstep(0.0, 1.0, _fade_t / _fade))
+	if delta > 0.0 and (plant or _plant_w[0] > 0.0 or _plant_w[1] > 0.0):
+		if plant:
+			y += squash * SQUASH_DEPTH
+		_plant(y, delta)
 	_last_y = y
 	for i in S.COUNT:
 		_last[i] = rot[i]
@@ -221,6 +224,137 @@ func _finish(facing: float, hip_y: float) -> void:
 		var p := pos[i] + Vector2(0.0, y)
 		pos[i] = Vector2(p.x * facing, p.y)
 		rot[i] *= facing
+
+# ---- procedural layers over the clips (round 6b). All in facing-right space, before FK;
+# the caller sets the inputs every frame. Cheap: a few adds per segment, 2 leg IKs.
+const PLANT_MAX := 0.17 * H       # px a planted ankle may lag its clip position before the foot lets go
+const SOLE_SNAP := 4.0            # px: a sole this close above the floor is put on it
+const SQUASH_DEPTH := 0.16 * H    # px hip drop at squash 1
+const LAND_K := 170.0             # landing compression spring (1/s^2) ...
+const LAND_C := 15.0              # ... and damping (1/s): ~0.25 s dip, one small rebound
+const SMOOTH_W := 16.0            # 1/s spring that eases out a snap (~0.15 s)
+const SNAP_W := 18.0              # rad/s: a clip segment turning faster than this is a snap
+const L_THIGH := 0.245 * H
+const L_SHIN := 0.246 * H
+var plant := false                # feet may plant (upright on the ground)
+var ground_dx := 0.0              # body travel this frame (px): planted feet stay put in the world
+var tilt := 0.0                   # extra trunk lean (rad): speed + acceleration
+var coil := 0.0                   # trunk coil (-) / whip (+) of a punch, kick or throw (rad)
+var stab := 0.0                   # head stabilisation weight (keeps the gaze level on the aim)
+var smooth := false               # spring-damper on the clip segments
+var squash := 0.0                 # landing compression (0..~0.7, x SQUASH_DEPTH of hip drop)
+var _squash_v := 0.0
+var _plant_x := PackedFloat32Array([0.0, 0.0])
+var _lock := PackedByteArray([0, 0])
+var _plant_w := PackedFloat32Array([0.0, 0.0])
+var _sm := PackedFloat32Array()
+var _sm_v := PackedFloat32Array()
+var _sm_t := PackedFloat32Array()
+
+## Touchdown at vertical speed v (px/s): kicks the compression spring.
+func land(v: float) -> void:
+	_squash_v += clampf(v / (5.0 * S.PPM), 0.0, 1.6) * 16.0
+
+## Trunk/leg layers on top of the clip angles (called by finish() before FK).
+func _layers(delta: float) -> void:
+	if squash != 0.0 or _squash_v != 0.0:
+		_squash_v += (-LAND_K * squash - LAND_C * _squash_v) * delta
+		squash = clampf(squash + _squash_v * delta, -0.06, 0.7)
+		if absf(squash) < 0.002 and absf(_squash_v) < 0.02:
+			squash = 0.0
+			_squash_v = 0.0
+	var t := tilt + 0.5 * maxf(squash, 0.0)   # (the hips drop in _finish; the planted legs bend to it)
+	rot[S.HIPS] += t * 0.5 - 0.25 * coil
+	rot[S.SPINE] += t * 0.8 + 0.5 * coil
+	rot[S.CHEST] += t + coil
+	if stab > 0.0:
+		rot[S.HEAD] = lerp_angle(rot[S.HEAD], head + 0.25 * rot[S.CHEST], stab)
+	if smooth:   # snaps only: a target jumping faster than SNAP_W is absorbed into an offset that
+		# springs back (critically damped); ordinary clip motion passes through untouched (no lag)
+		if _sm.is_empty():
+			_sm.resize(CLIP_SEG.size())
+			_sm_v.resize(CLIP_SEG.size())
+			_sm_t.resize(CLIP_SEG.size())
+			for k in CLIP_SEG.size():
+				_sm_t[k] = rot[CLIP_SEG[k]]
+		var lim := SNAP_W * delta
+		for k in CLIP_SEG.size():
+			var i: int = CLIP_SEG[k]
+			var d := angle_difference(_sm_t[k], rot[i])
+			_sm_t[k] = rot[i]
+			_sm[k] -= d - clampf(d, -lim, lim)
+			_sm_v[k] += (-SMOOTH_W * SMOOTH_W * _sm[k] - 2.0 * SMOOTH_W * _sm_v[k]) * delta
+			_sm[k] += _sm_v[k] * delta
+			rot[i] += _sm[k]
+
+## Planted feet (after FK, before mirroring; y = the grounding shift): the supporting foot stays
+## where it touched down (it slides back by ground_dx each frame) with its sole on the floor; the
+## leg reaches it by two-bone IK over the clip's leg. It lets go (blending back over ~80 ms) when the
+## foot lifts or the clip leg has moved too far away, and re-plants at its next contact.
+func _plant(y: float, delta: float) -> void:
+	var sole := [0.0, 0.0]
+	for k in 2:
+		var f := S.R_FOOT + 3 * k
+		sole[k] = maxf((pos[f] + HEEL.rotated(rot[f])).y, (pos[f] + TOE.rotated(rot[f])).y) + y
+	for k in 2:
+		var f := S.R_FOOT + 3 * k
+		var on: bool = plant and sole[k] > -SOLE_SNAP and sole[k] >= sole[1 - k] - 1.0
+		if _plant_w[k] > 0.0:
+			_plant_x[k] -= ground_dx
+		if _lock[k] and (not on or absf(_plant_x[k] - pos[f].x) > PLANT_MAX):
+			_lock[k] = 0
+		elif not _lock[k] and on and _plant_w[k] == 0.0:
+			_lock[k] = 1
+			_plant_x[k] = pos[f].x
+			if squash > 0.05:   # touchdown: the feet hold at once while the hips sink
+				_plant_w[k] = 1.0
+		_plant_w[k] = move_toward(_plant_w[k], float(_lock[k]), delta * (25.0 if _lock[k] else 12.0))
+		var w := _plant_w[k]
+		if w <= 0.0:
+			continue
+		var to := Vector2(lerpf(pos[f].x, _plant_x[k], w), pos[f].y - (sole[k] if on else 0.0) * w)
+		var hip := pos[f - 2]
+		var d := clampf(hip.distance_to(to), 4.0, L_THIGH + L_SHIN - 0.2)
+		var base := (to - hip).angle()
+		var c := acos(clampf((L_THIGH * L_THIGH + d * d - L_SHIN * L_SHIN) / (2.0 * L_THIGH * d), -1.0, 1.0))
+		var k1 := hip + Vector2.from_angle(base + c) * L_THIGH
+		var k2 := hip + Vector2.from_angle(base - c) * L_THIGH
+		var knee := k1 if k1.x > k2.x else k2   # knees bend forward
+		var ankle := hip + (to - hip).normalized() * d
+		rot[f - 2] = rot_down(knee - hip)
+		rot[f - 1] = rot_down(ankle - knee)
+		pos[f - 1] = knee
+		pos[f] = ankle
+
+static var _travel := PackedFloat32Array()
+## Gait cycle length (px) at walk amplitude amp: how far the supporting foot sweeps back in one
+## cycle of walk_angles (measured once). Advancing the phase by distance / stride keeps it planted.
+static func stride(amp: float) -> float:
+	if _travel.is_empty():
+		var p := Pose.new()
+		for a in 17:
+			var tot := 0.0
+			var prev := NAN
+			var prev_k := -1
+			for i in 100:
+				p.walk_angles(i / 100.0, a * 0.125)
+				p._fk()
+				var k := 0 if p._sole(S.R_FOOT) >= p._sole(S.L_FOOT) else 1
+				var x := p.pos[S.R_FOOT + 3 * k].x
+				if k == prev_k:
+					tot += prev - x
+				prev = x
+				prev_k = k
+			_travel.append(maxf(tot, 0.3 * H))
+	var u := clampf(amp / 0.125, 0.0, 15.999)
+	return lerpf(_travel[int(u)], _travel[int(u) + 1], u - int(u))
+
+func _fk() -> void:
+	for i in range(1, S.COUNT):
+		pos[i] = pos[S.PARENT[i]] + S.OFF[i].rotated(rot[S.PARENT[i]])
+
+func _sole(f: int) -> float:
+	return maxf((pos[f] + HEEL.rotated(rot[f])).y, (pos[f] + TOE.rotated(rot[f])).y)
 
 func xform(i: int) -> Transform2D:
 	return Transform2D(rot[i], pos[i])
