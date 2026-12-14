@@ -200,18 +200,11 @@ func _finish(facing: float, hip_y: float, delta := 0.0) -> void:
 		for i in S.COUNT:
 			_acc[i] = react[i] + (_acc[S.PARENT[i]] if i > 0 else 0.0)
 			rot[i] += _acc[i]
-	if crouch > 0.0:   # round 7: crouch / kneel layer (any clip): hips and knees flex, the feet stay flat
-		var a := 1.15 * crouch
-		var b := 2.1 * crouch
-		for k in 2:
-			var t := S.R_THIGH + 3 * k
-			if k == 0 and kick_leg:
-				continue
-			rot[t] -= a
-			rot[t + 1] += b - a
-		rot[S.HIPS] += 0.25 * crouch
-		rot[S.SPINE] += 0.35 * crouch
-		rot[S.CHEST] += 0.3 * crouch
+	if crouch > 0.0:   # round 8: the trunk stays nearly upright (the pelvis tips forward, the spine straightens over it)
+		rot[S.HIPS] += 0.32 * crouch
+		rot[S.SPINE] += 0.14 * crouch
+		rot[S.CHEST] += 0.06 * crouch
+		rot[S.HEAD] -= 0.05 * crouch
 	if slope != 0.0:   # stairs: the trunk leans into the climb, the swing knee lifts higher
 		var up := slope   # + = climbing (facing-right space: rise per px forward)
 		rot[S.SPINE] += 0.25 * clampf(up, -0.3, 0.8)
@@ -224,6 +217,15 @@ func _finish(facing: float, hip_y: float, delta := 0.0) -> void:
 				rot[t + 1] += fwd * 0.5 * up
 	pos[S.HIPS] = Vector2.ZERO
 	_fk()
+	if crouch > 0.0:   # legs: the feet keep their clip / gait path, raised CROUCH_D under the pelvis (leg IK,
+		# knees forward); weight onto the lead foot (a little forward), the trail foot back on its ball
+		for k in 2:
+			if k == 0 and kick_leg:
+				continue
+			var f := S.R_FOOT + 3 * k
+			_leg_ik(f, pos[f] + Vector2((0.05 if k == 0 else -0.07) * H * crouch, -CROUCH_D * crouch))
+			if k == 1:
+				rot[f] += 0.35 * crouch   # heel up
 	if ik:
 		var near := pos[S.R_ARM]
 		for k in (2 if ik_l else 1):
@@ -270,7 +272,8 @@ func _finish(facing: float, hip_y: float, delta := 0.0) -> void:
 # the caller sets the inputs every frame. Cheap: a few adds per segment, 2 leg IKs.
 const PLANT_MAX := 0.17 * H       # px a planted ankle may lag its clip position before the foot lets go
 const SOLE_SNAP := 4.0            # px: a sole this close above the floor is put on it
-const SQUASH_DEPTH := 0.16 * H    # px hip drop at squash 1
+const SQUASH_DEPTH := 0.16 * H
+const CROUCH_D := 0.25 * H        # round 8: hip drop of a full crouch (px)    # px hip drop at squash 1
 const LAND_K := 170.0             # landing compression spring (1/s^2) ...
 const LAND_C := 15.0              # ... and damping (1/s): ~0.25 s dip, one small rebound
 const SMOOTH_W := 16.0            # 1/s spring that eases out a snap (~0.15 s)

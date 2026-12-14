@@ -774,6 +774,74 @@ func t_gripshow() -> bool:
 		inp = {}
 	return true
 
+## CROUCHWALL (round 8): crouch-walk into a solid wall: no body point (knees, toes, head, hands)
+## goes into it; under a low ceiling the crouch won't straighten (and the head stays below it)
+## until he walks out from under, then he stands.
+func t_crouchwall() -> bool:
+	var room := ""
+	for r in Rooms.ROOMS:
+		if not 0.0 in Rooms.wall_doors(r, -1):
+			room = r
+			break
+	Game.level.load_room(room)
+	await _place(Vector2(1.2 * Player.PPM, -10))
+	var p := pl.rig.pose
+	inp = {"crouch": true, "move": -1.0, "aim": Vector2.LEFT}
+	await wait(2.0)
+	_q_probe.from = pl.global_position + Vector2(0, -20)
+	_q_probe.to = _q_probe.from + Vector2(-200, 0)
+	_q_probe.collision_mask = Game.LAYER_WORLD
+	var hit := pl.get_world_2d().direct_space_state.intersect_ray(_q_probe)
+	var wall_x: float = hit["position"].x if not hit.is_empty() else -INF
+	var wtxt := ""
+	var worst := -INF   # how far the most advanced body point is past the wall face (+ = inside it)
+	for k in 30:
+		await get_tree().physics_frame
+		for i in SkeletonDef.COUNT:
+			if i == SkeletonDef.R_HAND or i == SkeletonDef.L_HAND or i == SkeletonDef.R_FORE or i == SkeletonDef.L_FORE:
+				continue   # (the arms hold the weapon: the muzzle clearance handles them)
+			var w := pl.global_position + pl.rig.transform * p.pos[i]
+			if wall_x - w.x > worst:
+				wtxt = SkeletonDef.SEG[i][0]
+			worst = maxf(worst, wall_x - w.x)
+		for f in [SkeletonDef.R_FOOT, SkeletonDef.L_FOOT]:
+			var toe := pl.global_position + pl.rig.transform * (p.pos[f] + (Pose.TOE * Vector2(pl.facing, 1.0)).rotated(p.rot[f]))
+			if wall_x - toe.x > worst:
+				wtxt = "toe"
+			worst = maxf(worst, wall_x - toe.x)
+	var wall_ok := worst < -3.0   # (the knee point is the joint centre: its outline is ~3 px thick)
+	# a low ceiling over open floor
+	await _place(Vector2(5.0 * Player.PPM, -10))
+	inp = {"crouch": true, "aim": Vector2.RIGHT}
+	await wait(0.8)
+	var ceil_y := pl.global_position.y - (0.96 * SkeletonDef.H - Player.CROUCH_DROP) - 5.0
+	var lid := StaticBody2D.new()
+	lid.collision_layer = Game.LAYER_WORLD
+	var cs := CollisionShape2D.new()
+	cs.shape = RectangleShape2D.new()
+	cs.shape.size = Vector2(2.0 * Player.PPM, 20.0)
+	cs.position = Vector2(pl.global_position.x, ceil_y - 10.0)
+	lid.add_child(cs)
+	Game.level.add_child(lid)
+	await wait(0.2)
+	inp = {"aim": Vector2.RIGHT}
+	await wait(1.0)
+	var stayed := pl.crouch_w > 0.85 and pl.head_blocked
+	var head_top := INF
+	for k in 20:
+		await get_tree().physics_frame
+		head_top = minf(head_top, (pl.global_position + pl.rig.transform * p.pos[SkeletonDef.HEAD]).y - 0.15 * SkeletonDef.H)
+	inp = {"move": 1.0, "aim": Vector2.RIGHT}
+	await wait(1.5)
+	inp = {"aim": Vector2.RIGHT}
+	await wait(0.6)
+	var stood := pl.crouch_w < 0.05
+	lid.queue_free()
+	detail = "room %s: deepest body point (%s) vs the wall face %.1f px (+ = inside), under a %.0f px ceiling: stayed crouched=%s (w %.2f), head top %.1f px below it, walked out and stood=%s" % [room, wtxt, worst, pl.global_position.y - ceil_y, stayed, pl.crouch_w, head_top - ceil_y, stood]
+	return wall_ok and stayed and head_top > ceil_y and stood
+
+var _q_probe := PhysicsRayQueryParameters2D.new()
+
 ## AXE (round 8): the bit faces forward / away from the player at rest and leads the swing.
 func t_axe() -> bool:
 	pl.arms.select(Weapons.AXE)
@@ -1265,6 +1333,53 @@ func t_perf() -> bool:
 		asleep += 1 if g._n[r] > 0 and g._rest[r] >= Gore.ROPE_REST else 0
 	detail += " | ropes %d, asleep %d" % [live, asleep]
 	return n > 100
+
+## AIPERF (round 8): 4 live AI enemies in the Lobby around a player who doesn't fight back
+## (invulnerable) for 10 s: frame cost with the AI thinking, moving and attacking, plus the
+## dangling-object count of the room.
+func t_aiperf() -> bool:
+	pl.set("god", true)
+	var x0 := pl.global_position.x
+	for i in 4:
+		var e: Enemy = Game.main.spawn_enemy(Vector2(x0 + (3.0 + 1.5 * i) * Player.PPM * (1.0 if i % 2 == 0 else -0.6), 0.0), "aiperf%d" % i)
+		e.ai = true
+	inp = {"aim": Vector2.RIGHT}
+	await wait(1.0)
+	var s_ph := 0.0
+	var s_pr := 0.0
+	var k := 0
+	var end := Time.get_ticks_msec() + 10000
+	while Time.get_ticks_msec() < end:
+		await get_tree().process_frame
+		s_pr += Performance.get_monitor(Performance.TIME_PROCESS)
+		s_ph += Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS)
+		k += 1
+	var d: Dangle = Game.level.dangle
+	detail = "4 AI enemies, 10 s: proc %.3f ms, phys %.3f ms per frame, dangling here %d" % [1000.0 * s_pr / k, 1000.0 * s_ph / k, d.count() if d else 0]
+	return k > 100
+
+## DANGLES (round 8): every room 1.2 s with the player walking through its hanging things:
+## frame cost and the house total of dangling objects (chains), awake count.
+func t_dangles() -> bool:
+	var total := 0
+	var v := Vector2.ZERO
+	var k := 0
+	var hung := 0
+	for room in Rooms.ROOMS:
+		Game.level.load_room(room)
+		await _place(Vector2(1.5 * Player.PPM, -10))
+		var d: Dangle = Game.level.dangle
+		total += d.count()
+		inp = {"move": 1.0, "aim": Vector2.RIGHT}
+		var end := Time.get_ticks_msec() + 1200
+		while Time.get_ticks_msec() < end:
+			await get_tree().physics_frame
+			v += Vector2(Performance.get_monitor(Performance.TIME_PROCESS), Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS))
+			k += 1
+		inp = {}
+	v *= 1000.0 / k
+	detail = "house dangling objects %d over %d rooms, tour proc %.3f phys %.3f ms" % [total, Rooms.ROOMS.size(), v.x, v.y]
+	return true
 
 ## Intestine ropes sleep once they are still (no verlet / rect scans) and wake when needed:
 ## the body they hang from moves, or the anchor is removed (then the rope falls).

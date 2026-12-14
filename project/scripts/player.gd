@@ -92,9 +92,13 @@ var grip_err := Vector2.ZERO   # QA: px near-fist IK shortfall (the weapon follo
 ## every ground animation: walk, run is off, fire, punch, kick, carry, landings); the body
 ## capsule shrinks. exposure = share of 5 body points (head, chest, hips, knees) the nearest
 ## man can see past walls / furniture (rays every 0.25 s); under 0.25 he stops advancing.
-const CROUCH_DROP := 0.28 * H
+const CROUCH_DROP := 0.19 * H   # (round 8: matches the crouched head height)
 var crouch_on := false
 var crouch_w := 0.0
+var head_blocked := false              # crouched because there is no headroom
+var _cs_face := 1.0
+var _cq := PhysicsShapeQueryParameters2D.new()
+var _cq_cap := CapsuleShape2D.new()
 var exposure := 1.0
 var _exp_t := 0.0
 var _fire_drag := Vector2.ZERO
@@ -144,6 +148,9 @@ func _ready() -> void:
 	cap.radius = 0.06 * H
 	cap.height = 0.96 * H
 	_cs.shape = cap
+	_cq.shape = _cq_cap
+	_cq.collision_mask = Game.LAYER_WORLD
+	_cq.margin = 0.0
 	_cs.position = Vector2(0, -0.48 * H - 1.0)
 	add_child(_cs)
 	rig.z_index = 4
@@ -867,14 +874,34 @@ func _tuck_arms(p: Pose) -> void:
 		p.rot[a + 1] = p.rot[shin] - 0.6
 		p.rot[a + 2] = p.rot[a + 1]
 
+## Round 8 crouched collider: shorter (CROUCH_DROP) and wider / forward (the knees come forward
+## ~0.2 H): the body keeps the folded legs out of walls.
+func _shape_crouch(cap: CapsuleShape2D, w: float) -> void:
+	cap.radius = (0.06 + 0.09 * w) * H
+	cap.height = 0.96 * H - CROUCH_DROP * w
+
+func _crouch_off(w: float) -> Vector2:
+	return Vector2(0.12 * H * w * facing, -(0.96 * H - CROUCH_DROP * w) * 0.5 - 1.0)
+
+## Would the body at crouch weight w overlap the level (walls / ceilings)?
+func _blocked_at(w: float) -> bool:
+	_shape_crouch(_cq_cap, w)
+	_cq.transform = Transform2D(0.0, global_position + _crouch_off(w) + Vector2(0.0, -1.5))
+	return not get_world_2d().direct_space_state.intersect_shape(_cq, 1).is_empty()
+
 func _crouch_step(delta: float) -> void:
 	var can := state == GROUND or state == LAND_RUN or state == LAND_STOP
 	var w0 := crouch_w
-	crouch_w = move_toward(crouch_w, 1.0 if crouch_on and can else 0.0, delta * (5.0 if can else 10.0))
-	if crouch_w != w0:
-		var cap := _cs.shape as CapsuleShape2D
-		cap.height = 0.96 * H - CROUCH_DROP * crouch_w
-		_cs.position.y = -cap.height * 0.5 - 1.0
+	var want := 1.0 if crouch_on and can else 0.0
+	var w1 := move_toward(crouch_w, want, delta * (4.0 if can else 10.0))
+	if w1 < crouch_w and _blocked_at(w1):   # no room to straighten up (a low ceiling): stay down
+		w1 = crouch_w
+	head_blocked = w1 > want
+	crouch_w = w1
+	if crouch_w != w0 or facing != _cs_face:
+		_shape_crouch(_cs.shape as CapsuleShape2D, crouch_w)
+		_cs.position = _crouch_off(crouch_w)
+		_cs_face = facing
 	_exp_t -= delta
 	if _exp_t > 0.0:
 		return
