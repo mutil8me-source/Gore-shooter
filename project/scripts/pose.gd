@@ -37,6 +37,11 @@ var aim := Vector2.RIGHT          # facing-right space
 var react := PackedFloat32Array() # per-segment hit-reaction offsets (rad), cumulative down the chain
 var lift := NAN                   # hip height override (px, negative = up); NAN = feet on the floor
 var lift_w := 0.0                 # weight of lift vs. grounding
+var crouch := 0.0                 # round 7: crouch / kneel weight 0..1 (hips + knees flex, trunk forward)
+var slope := 0.0                  # stairs under the feet: rise per px forward (facing-right, + = up)
+var grip_seg := PackedInt32Array([-1, -1])                 # near / far hand grips a body point:
+var grip_loc := PackedVector2Array([Vector2.ZERO, Vector2.ZERO])   # segment and local point (facing right)
+var grip_w := PackedFloat32Array([0.0, 0.0])               # weight
 var _snap := PackedFloat32Array() # last finished pose (facing right) for cross-fades
 var _snap_y := 0.0
 var _fade := 0.0
@@ -182,32 +187,50 @@ func _finish(facing: float, hip_y: float, delta := 0.0) -> void:
 		for i in S.COUNT:
 			_acc[i] = react[i] + (_acc[S.PARENT[i]] if i > 0 else 0.0)
 			rot[i] += _acc[i]
+	if crouch > 0.0:   # round 7: crouch / kneel layer (any clip): hips and knees flex, the feet stay flat
+		var a := 1.15 * crouch
+		var b := 2.1 * crouch
+		for k in 2:
+			var t := S.R_THIGH + 3 * k
+			if k == 0 and kick_leg:
+				continue
+			rot[t] -= a
+			rot[t + 1] += b - a
+		rot[S.HIPS] += 0.25 * crouch
+		rot[S.SPINE] += 0.35 * crouch
+		rot[S.CHEST] += 0.3 * crouch
+	if slope != 0.0:   # stairs: the trunk leans into the climb, the swing knee lifts higher
+		var up := slope   # + = climbing (facing-right space: rise per px forward)
+		rot[S.SPINE] += 0.25 * clampf(up, -0.3, 0.8)
+		rot[S.CHEST] += 0.2 * clampf(up, -0.3, 0.8)
+		if up > 0.0:   # the leading (swing) leg is lifted over the next steps
+			for k in 2:
+				var t := S.R_THIGH + 3 * k
+				var fwd := clampf(rot[S.HIPS] - rot[t], 0.0, 0.7)
+				rot[t] -= fwd * 0.9 * up
+				rot[t + 1] += fwd * 0.5 * up
 	pos[S.HIPS] = Vector2.ZERO
 	_fk()
 	if ik:
 		var near := pos[S.R_ARM]
 		for k in (2 if ik_l else 1):
 			var a := S.R_ARM + 3 * k
-			var sh := pos[a]
-			var to := ((hand_l if k else hand_r) - Vector2(0.0, lift) if hand_abs else near + (hand_l if k else hand_r)) - sh
-			var d := clampf(to.length(), 4.0, L1 + L2 - 0.5)
-			var base := to.angle()
-			var c := acos(clampf((L1 * L1 + d * d - L2 * L2) / (2.0 * L1 * d), -1.0, 1.0))
-			var e1 := sh + Vector2.from_angle(base + c) * L1
-			var e2 := sh + Vector2.from_angle(base - c) * L1
-			var elbow := e1 if e1.y > e2.y else e2
-			var hand := sh + to.normalized() * d
-			rot[a] = rot_down(elbow - sh)
-			rot[a + 1] = rot_down(hand - elbow)
+			_arm_ik(a, (hand_l if k else hand_r) - Vector2(0.0, lift) if hand_abs else near + (hand_l if k else hand_r))
 			rot[a + 2] = rot_down(aim) + (0.9 if k else 0.5)
-			pos[a + 1] = elbow
-			pos[a + 2] = hand
+	for k in 2:   # round 7: a hand grips a point on the body (guarding, clutching a wound)
+		if grip_w[k] > 0.0:
+			var a := S.R_ARM + 3 * k
+			var g := grip_seg[k]
+			_arm_ik(a, pos[a + 2].lerp(pos[g] + grip_loc[k].rotated(rot[g]), grip_w[k]))
+			rot[a + 2] = rot[a + 1]
 	var y := hip_y
 	if is_nan(y):
 		var lowest := -INF
 		for k in 2:
 			var f := S.R_FOOT + 3 * k
-			lowest = maxf(lowest, maxf((pos[f] + HEEL.rotated(rot[f])).y, (pos[f] + TOE.rotated(rot[f])).y))
+			var hl := pos[f] + HEEL.rotated(rot[f])
+			var tl := pos[f] + TOE.rotated(rot[f])
+			lowest = maxf(lowest, maxf(hl.y + slope * hl.x, tl.y + slope * tl.x))   # (on stairs: the floor line rises ahead)
 		y = -lowest
 		if lift_w > 0.0:
 			y = lerpf(y, lift, lift_w)
@@ -303,7 +326,7 @@ func _plant(y: float, delta: float, facing: float) -> void:
 	var sole := [0.0, 0.0]
 	for k in 2:
 		var f := S.R_FOOT + 3 * k
-		sole[k] = maxf((pos[f] + HEEL.rotated(rot[f])).y, (pos[f] + TOE.rotated(rot[f])).y) + y
+		sole[k] = maxf((pos[f] + HEEL.rotated(rot[f])).y, (pos[f] + TOE.rotated(rot[f])).y) + y + slope * pos[f].x
 	for k in 2:
 		var f := S.R_FOOT + 3 * k
 		var on: bool = plant and sole[k] > -SOLE_SNAP and sole[k] >= sole[1 - k] - 1.0 and not (k == 0 and kick_leg)
@@ -321,6 +344,7 @@ func _plant(y: float, delta: float, facing: float) -> void:
 		if w <= 0.0:
 			continue
 		var to := Vector2(lerpf(pos[f].x, _plant_x[k], w), pos[f].y - (sole[k] if on else 0.0) * w)
+		to.y -= slope * (to.x - pos[f].x)
 		var hip := pos[f - 2]
 		var d := clampf(hip.distance_to(to), 4.0, L_THIGH + L_SHIN - 0.2)
 		var base := (to - hip).angle()
@@ -356,6 +380,22 @@ static func stride(amp: float) -> float:
 			_travel.append(maxf(tot, 0.3 * H))
 	var u := clampf(amp / 0.125, 0.0, 15.999)
 	return lerpf(_travel[int(u)], _travel[int(u) + 1], u - int(u))
+
+## Two-bone arm IK: segment a (upper arm) reaches the hand to `to` (facing-right space), elbow down.
+func _arm_ik(a: int, to_abs: Vector2) -> void:
+	var sh := pos[a]
+	var to := to_abs - sh
+	var d := clampf(to.length(), 4.0, L1 + L2 - 0.5)
+	var base := to.angle()
+	var c := acos(clampf((L1 * L1 + d * d - L2 * L2) / (2.0 * L1 * d), -1.0, 1.0))
+	var e1 := sh + Vector2.from_angle(base + c) * L1
+	var e2 := sh + Vector2.from_angle(base - c) * L1
+	var elbow := e1 if e1.y > e2.y else e2
+	var hand := sh + to.normalized() * d
+	rot[a] = rot_down(elbow - sh)
+	rot[a + 1] = rot_down(hand - elbow)
+	pos[a + 1] = elbow
+	pos[a + 2] = hand
 
 func _fk() -> void:
 	for i in range(1, S.COUNT):

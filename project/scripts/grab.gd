@@ -62,7 +62,7 @@ func _init(p: Player) -> void:
 static func can_grab(c: Object) -> bool:
 	if c is BodyPart:   # corpses and severed pieces (not a living enemy's dangling limb)
 		var bp := c as BodyPart
-		return not bp.driven and (not bp.enemy.alive or not bp.attached)
+		return not bp.driven and (not bp.enemy.alive or bp.enemy.ko > 0.0 or not bp.attached)
 	return c is RigidBody2D and (c as Node).is_in_group("grabbable")
 
 ## Everything physically joined to b (a corpse, a limb with its hand...).

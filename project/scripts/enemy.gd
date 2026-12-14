@@ -26,30 +26,196 @@ func connected(p: BodyPart) -> Array[BodyPart]:
 		i += 1
 	return out
 
-## Blunt impact (thrown object, punch, kick): momentum j in kg px/s from a
-## striker of mass m kg. Hurts by momentum, flinches or knocks the enemy down
-## (ragdoll) when it is big; a heavy / fast impact (kinetic energy p^2 / 2m)
-## splits the skin (bleeding wound) and can break a limb bone.
-func blunt(part: BodyPart, point: Vector2, j: Vector2, m := 10.0) -> void:
+## Blunt impact (thrown object, punch, kick, hammer): momentum j in kg px/s from a
+## striker of mass m kg. Hurts by momentum, flinches, and (round 7) dazes: blows add up
+## (the head counts most) and knock the man OUT (limp ragdoll, still alive) instead of
+## killing him; he comes round and gets up after a while. A very hard impact knocks him
+## down the same way. A heavy / fast impact (kinetic energy p^2 / 2m) splits the skin
+## (bleeding wound) and can break a limb bone. melee = a punch / kick / hammer blow
+## (MELEE_DMG per kg m/s); thrown things keep BLUNT_DMG.
+func blunt(part: BodyPart, point: Vector2, j: Vector2, m := 10.0, melee := false) -> void:
 	if not alive:
 		return
 	var p := j.length() / S.PPM   # kg m/s
 	if p < 3.0:
 		return
 	var e := p * p / (2.0 * maxf(m, 0.5))   # J
-	health -= p * BLUNT_DMG
+	health -= p * (MELEE_DMG if melee else BLUNT_DMG)
+	daze += p * float(DAZE_K.get(part.kind, 0.3)) / DAZE_P
 	if OS.is_debug_build() and (Game.main._status or Game.arg("qa") != ""):
-		print("[event] blunt hit ", part.name, " p=", snappedf(p, 0.1), " kg m/s E=", roundi(e), " J hp=", roundi(health))
+		print("[event] blunt hit ", part.name, " p=", snappedf(p, 0.1), " kg m/s E=", roundi(e), " J hp=", roundi(health), " daze=", snappedf(daze, 0.01))
 	var dir := j.normalized()
 	if e > WOUND_E:   # laceration over the impact
 		Game.blood.spray(point, -dir.rotated(randf_range(-0.6, 0.6)), 0.5, 6)
 		Game.blood.add_bleeder(part, point, (point - part.global_position).normalized(), 5.0, 3.0)
 	if e > FRACTURE_E and S.is_limb(part.idx) and part.kind in Anatomy.SPLITTABLE and Game.roll("blunt_break", 0.5):
 		_fracture.call_deferred(part, clampf(part.axial(part.seg_local(point)), part.lo + 3.0, part.hi - 3.0), false, dir)
-	if health <= 0.0 or p > KNOCKDOWN_P:
+	if health <= 0.0:
 		die(part, point, j)
+	elif ko > 0.0:
+		part.apply_impulse(j * 0.5, point - part.global_position)   # limp: the body just takes it
+	elif daze >= 1.0 or p > KNOCKDOWN_P:
+		knock_out(part, point, j)
 	else:
 		_flinch(part, point, j * BLUNT_FLINCH)
+		if part.kind == "head":   # punched in the face: forearms up, head down
+			_guard(G_FACE, 1.3, part, point)
+		elif melee and (part.kind == "pelvis" or (part.kind == "thigh" and part.seg_local(point).y < 0.09 * S.H)):
+			_guard(G_GROIN, 1.8, part, point)   # kicked low: doubled over, hands to the groin
+		elif part.kind in ["chest", "abdomen"]:
+			_guard(G_CLUTCH, 1.0, part, point)
+
+## ---- round 7: knock-outs and getting up, guarding / clutching reactions layered on the gait
+const KO_T := Vector2(7.0, 12.0)     # s unconscious
+const GETUP_T := 1.8                 # s from lying to standing (half to a crouch, half up)
+const DAZE_K := {"head": 2.0, "chest": 0.6, "abdomen": 0.8, "pelvis": 0.8}   # (other segments 0.3)
+const DAZE_P := 75.0                 # kg m/s of blows (x DAZE_K) that knock a man out
+const DAZE_DECAY := 0.06             # 1/s: he shakes it off slowly
+const MELEE_DMG := 0.35              # health per kg m/s of a punch / kick / hammer
+enum { G_NONE, G_THROAT, G_FACE, G_GROIN, G_CLUTCH }
+var ko := 0.0                        # > 0: knocked out, seconds left
+var daze := 0.0
+var _gu_t := -1.0                    # >= 0: getting up
+var _gu_from: Array[Transform2D] = []
+var _ko_mask := PackedByteArray()
+var guard := G_NONE
+var guard_t := 0.0
+var _guard_w := 0.0
+var _guard_seg := 0
+var _guard_loc := Vector2.ZERO
+var _kneel_t := 0.0                  # s down on a knee (leg wound)
+var _kneel := 0.0
+
+func _guard(g: int, t: float, part: BodyPart, point: Vector2) -> void:
+	if g < guard and guard_t > 0.3:
+		return   # a throat / face / groin reaction outranks a clutch
+	if guard != g:
+		_guard_w = minf(_guard_w, 0.3)
+	guard = g
+	guard_t = t
+	_guard_seg = part.idx
+	_guard_loc = part.seg_local(point)
+
+## A wound from a projectile or blade (non-lethal): grab the throat, cover the face or
+## clutch the wound.
+func _wound_guard(part: BodyPart, point: Vector2) -> void:
+	if part.kind == "head":
+		var l := part.seg_local(point)
+		_guard(G_THROAT if l.y > -0.05 * S.H else G_FACE, randf_range(2.5, 4.0) if l.y > -0.05 * S.H else 1.5, part, point)
+	elif part.kind == "pelvis":
+		_guard(G_GROIN, 2.0, part, point)
+	else:
+		_guard(G_CLUTCH, randf_range(1.8, 3.5), part, point)
+
+## Knocked out: every driven part goes limp (a ragdoll, joints in range), he stays alive.
+func knock_out(part: BodyPart, point: Vector2, j: Vector2) -> void:
+	if ko > 0.0 or not alive:
+		return
+	ko = randf_range(KO_T.x, KO_T.y)
+	_gu_t = -1.0
+	_ko_mask.resize(S.COUNT)
+	for i in S.COUNT:
+		_ko_mask[i] = 1 if parts[i].driven else 0
+	for p in _all_parts():
+		if p.driven:
+			_release(p)
+	for i in range(1, S.COUNT):
+		_link(i)
+	if part:
+		part.apply_impulse(j * 0.5, point - part.global_position)
+	guard = G_NONE
+	_guard_w = 0.0
+	if OS.is_debug_build() and (Game.main._status or Game.arg("qa") != ""):
+		print("[event] knocked out for %.1f s" % ko)
+
+func _ko_step(delta: float) -> void:
+	root_pos.x = parts[S.HIPS].global_position.x
+	for p in parts:
+		if is_instance_valid(p) and not p.freeze:
+			p.angular_velocity = clampf(p.angular_velocity, -RAGDOLL_W_MAX, RAGDOLL_W_MAX)
+			p.linear_velocity = p.linear_velocity.limit_length(RAGDOLL_V_MAX)
+	ko -= delta
+	if ko <= 0.0:
+		var g := Game.player.grab if Game.player else null
+		if (g and g.mode != Grab.NONE and g.bodies.has(parts[S.HIPS])) or parts[S.HIPS].linear_velocity.length() > 60.0:
+			ko = 0.5   # carried or still moving: later
+		else:
+			_get_up()
+
+## Comes round: the limp segments are driven again, blended from where they lie to a crouch, then up.
+func _get_up() -> void:
+	ko = 0.0
+	for k in range(joints.size() - 1, -1, -1):   # drop the ragdoll links of the segments that stand up again
+		var jn := joints[k]
+		if not jn.hinge and jn.b.attached and _ko_mask[jn.b.idx] and jn.b == parts[jn.b.idx]:
+			if jn.pin.is_inside_tree():
+				jn.pin.get_parent().remove_child(jn.pin)
+			jn.pin.queue_free()
+			joints.remove_at(k)
+	_gu_from.resize(S.COUNT)
+	for i in S.COUNT:
+		var p := parts[i]
+		if not _ko_mask[i] or not p.attached:
+			continue
+		_linked[i] = 0
+		_gu_from[i] = p.global_transform
+		p.driven = true
+		p.freeze = true
+		_prev[i] = p.global_transform
+	root_pos = Vector2(parts[S.HIPS].global_position.x, parts[S.HIPS].global_position.y)
+	if _cast(get_world_2d().direct_space_state, Vector2(0, -10), Vector2(0, 160)):
+		root_pos.y = _hit_y
+	vy = 0.0
+	kb = 0.0
+	amp = 0.0
+	daze = 0.3
+	_gu_t = 0.0
+	if OS.is_debug_build() and (Game.main._status or Game.arg("qa") != ""):
+		print("[event] comes round, getting up")
+
+## Hands for the guard reactions (Pose grips) + trunk / knee layers; called between the gait angles and FK.
+func _react_pose(delta: float) -> void:
+	guard_t -= delta
+	_guard_w = move_toward(_guard_w, 1.0 if guard_t > 0.0 and guard != G_NONE else 0.0, delta * (7.0 if guard_t > 0.0 else 3.0))
+	if _guard_w <= 0.0:
+		guard = G_NONE
+	_kneel_t -= delta
+	_kneel = move_toward(_kneel, 0.85 if _kneel_t > 0.0 else 0.0, delta * 3.0)
+	var w := smoothstep(0.0, 1.0, _guard_w)
+	_pose.grip_w[0] = 0.0
+	_pose.grip_w[1] = 0.0
+	var crouch := maxf(_kneel, 0.35 * minf(stagger / STAGGER, 1.0))
+	match guard:
+		G_THROAT:   # both hands to the throat, chin down
+			_grip(0, S.HEAD, Vector2(0.045, -0.025), w)
+			_grip(1, S.HEAD, Vector2(0.035, -0.005), w)
+			_lean(0.18 * w, 0.25 * w)
+		G_FACE:     # forearms up in front of the face
+			_grip(0, S.HEAD, Vector2(0.085, -0.085), w)
+			_grip(1, S.HEAD, Vector2(0.08, -0.05), w)
+			_lean(0.1 * w, 0.3 * w)
+		G_GROIN:    # doubled over, hands to the groin, knees in
+			_grip(0, S.HIPS, Vector2(0.06, 0.055), w)
+			_grip(1, S.HIPS, Vector2(0.05, 0.075), w)
+			_lean(0.55 * w, -0.2 * w)
+			crouch = maxf(crouch, 0.35 * w)
+		G_CLUTCH:   # the free hand presses the wound (the other arm's hand for an arm wound)
+			var k := 1 if _guard_seg in [S.R_ARM, S.R_FORE, S.R_HAND] else 0
+			_pose.grip_seg[k] = _guard_seg
+			_pose.grip_loc[k] = _guard_loc
+			_pose.grip_w[k] = w
+			_lean(0.15 * w, 0.0)
+	_pose.crouch = crouch
+
+func _grip(k: int, seg: int, loc_h: Vector2, w: float) -> void:
+	_pose.grip_seg[k] = seg
+	_pose.grip_loc[k] = loc_h * S.H
+	_pose.grip_w[k] = w
+
+func _lean(trunk: float, head: float) -> void:
+	_pose.rot[S.SPINE] += trunk * 0.5
+	_pose.rot[S.CHEST] += trunk
+	_pose.rot[S.HEAD] += trunk + head
 
 ## Living hit reaction. The real momentum of a 4 g bullet barely moves a limb
 ## (~1 rad/s on the chest, ~0.02 m/s on the whole body); the visible flinch is the
@@ -76,7 +242,7 @@ const BLUNT_FLINCH := 0.05           # blunt momentum -> reaction scale (blows a
 const SLEEP_MARGIN := 500.0         # px beyond the view before an enemy sleeps
 const BLUNT_DMG := 1.6              # health per kg m/s of thrown-object momentum
 const KNOCKDOWN_P := 70.0            # kg m/s: knocked off the feet (ragdoll)
-const DEATH_SHOVE := 0.7 * S.PPM
+const DEATH_SHOVE := 1.1 * S.PPM          # (round 7: was 0.7 - more visible impact)
 const BROKEN_LIMIT := 2.6            # rad either way: a fractured bone flops
 const SKINS := [Color(0.78, 0.6, 0.5), Color(0.6, 0.43, 0.32), Color(0.45, 0.3, 0.22), Color(0.85, 0.7, 0.6)]
 const SHIRTS := [Color(0.3, 0.33, 0.2), Color(0.35, 0.3, 0.22), Color(0.22, 0.25, 0.28), Color(0.4, 0.12, 0.1)]
@@ -180,9 +346,13 @@ func _physics_process(delta: float) -> void:
 	if asleep:
 		return
 	if alive:
-		_think(delta)
-		_react_step(delta)
-		_apply_pose(delta)
+		daze = maxf(0.0, daze - DAZE_DECAY * delta)
+		if ko > 0.0:
+			_ko_step(delta)
+		else:
+			_think(delta)
+			_react_step(delta)
+			_apply_pose(delta)
 		if heart_t > 0.0:
 			heart_t -= delta
 			if heart_t <= 0.0:
@@ -203,7 +373,7 @@ func _think(delta: float) -> void:
 	var space := get_world_2d().direct_space_state
 	var target_speed := 0.0
 	var pl := Game.player
-	if pl and ai:
+	if pl and ai and _gu_t < 0.0 and _kneel < 0.3:
 		var d := pl.global_position - root_pos
 		if absf(d.x) < 950.0 and absf(d.y) < 220.0 and absf(d.x) > 55.0:
 			_set_facing(signf(d.x))
@@ -282,13 +452,26 @@ func _apply_pose(delta: float) -> void:
 	_pose.plant = vy == 0.0   # feet planted while walking (no skating); kb shoves slide them
 	_pose.ground_dx = (root_pos.x - _last_root_x) * facing if absf(root_pos.x - _last_root_x) < 40.0 else 0.0
 	_last_root_x = root_pos.x
-	_pose.walk(phase, amp, facing, delta)
+	_pose.walk_angles(phase, amp)
+	if delta > 0.0:
+		_react_pose(delta)
+	var gu := -1.0
+	if _gu_t >= 0.0:   # getting up: from where the limbs lay to a crouch, then up out of the crouch
+		_gu_t += delta
+		var u := _gu_t / GETUP_T
+		_pose.crouch = maxf(_pose.crouch, 1.0 - smoothstep(0.5, 1.0, u))
+		gu = smoothstep(0.0, 0.5, u)
+		if u >= 1.0:
+			_gu_t = -1.0
+			gu = -1.0
+	_pose._finish(facing, NAN, delta)
 	for i in S.COUNT:
 		var p := parts[i]
 		if not p.driven:
 			continue
 		p.set_facing(facing)
-		p.place(Transform2D(_pose.rot[i], root_pos + _pose.pos[i]))
+		var t := Transform2D(_pose.rot[i], root_pos + _pose.pos[i])
+		p.place(t if gu < 0.0 else (_gu_from[i] * Transform2D(0.0, -p.shift * Vector2(p.facing, 1.0))).interpolate_with(t, gu))
 		var bt := p.global_transform
 		if delta > 0.0:
 			_lin[i] = (bt.origin - _prev[i].origin) / delta
@@ -334,13 +517,17 @@ func _all_parts() -> Array[BodyPart]:
 	return all
 
 ## Called by bullets (vel in px/s). Returns BodyPart.take_hit's info.
-func on_part_hit(part: BodyPart, point: Vector2, vel: Vector2) -> Dictionary:
-	var info := part.take_hit(point, vel)
+## pj: projectile / blade parameters (Weapons.proj; empty = the 5.56 bullet), plus dmg = hemorrhage
+## factor for edged hits (an arrow or a blade deposits little energy but cuts: it bleeds).
+func on_part_hit(part: BodyPart, point: Vector2, vel: Vector2, pj: Dictionary = {}) -> Dictionary:
+	var info := part.take_hit(point, vel, pj)
+	var pm: float = pj.get("m", Bullet.MASS)
+	var gain: float = pj.get("gain", Bullet.IMPACT_GAIN)
 	var dir := vel.normalized()
 	var hm: int = info["helmet"]
 	if hm != Armor.NONE:
 		Game.blood.sparks(point, -dir)
-		var jh: Vector2 = (vel - (info["vel"] as Vector2)) * Bullet.MASS
+		var jh: Vector2 = (vel - (info["vel"] as Vector2)) * pm
 		if hm != Armor.PIERCE and Game.roll("knock", Armor.KNOCK_P):
 			helmet = false
 			part.queue_redraw()
@@ -387,19 +574,24 @@ func on_part_hit(part: BodyPart, point: Vector2, vel: Vector2) -> Dictionary:
 		var axial_bone: bool = bh[1] == (1 if part.kind == "head" else 0)
 		if axial_bone and part.kind in Anatomy.SPLITTABLE:
 			_fracture.call_deferred(part, part.axial(lp), info["channel"], dir)
-		collapse = collapse or part.kind in ["pelvis", "thigh", "shin"]
+		collapse = collapse or part.kind == "pelvis"
+		if part.kind in ["thigh", "shin"]:   # round 7: a broken leg buckles (down on a knee), not a collapse
+			_kneel_t = maxf(_kneel_t, randf_range(1.5, 2.5))
 	if info["spine"] or organs & (1 << Anatomy.BRAIN):
 		collapse = true
 	_check_sever(part, dir)
 	if alive and part.attached:
-		health -= float(info["energy"]) * DMG_PER_J * HEALTH_MULT[part.kind]
+		health -= float(info["energy"]) * DMG_PER_J * HEALTH_MULT[part.kind] * float(pj.get("dmg", 1.0))
 		if organs & (1 << Anatomy.HEART) and heart_t <= 0.0:
 			heart_t = randf_range(0.6, 1.5)   # seconds of consciousness after a torn heart
-		var j: Vector2 = (vel - (info["vel"] as Vector2)) * Bullet.MASS * Bullet.IMPACT_GAIN
+		var j: Vector2 = (vel - (info["vel"] as Vector2)) * pm * gain
 		if collapse or health <= 0.0:
 			die(part, point, j)
+		elif ko > 0.0:
+			pass   # (unconscious: the ragdoll took the momentum)
 		else:
 			_flinch(part, point, j)
+			_wound_guard(part, point)
 	if OS.is_debug_build() and (Game.player.autotest or Game.flag("lab")):
 		print("[autotest] hit ", part.name, " E=", roundi(info["energy"]), "J exit=", exited, " channel=", info["channel"],
 			" bones=", info["bones"].size(), " shatter=", info["shatter"], " organs=", organs, " hp=", roundi(health))
@@ -424,8 +616,9 @@ func _flinch(part: BodyPart, point: Vector2, j: Vector2) -> void:
 		_react_w[S.PARENT[i]] += dw * 0.3   # the joint passes some of it to the parent
 	for k in [S.SPINE, S.CHEST, S.HEAD]:
 		_react_w[k] += back * (0.5 if k == S.SPINE else 1.0)
-	kb += signf(j.x) * STEP_BACK
-	stagger = STAGGER
+	var k := clampf(j.length() / (11.0 * S.PPM), 0.6, 2.5)   # (1 = a 5.56 round with IMPACT_GAIN)
+	kb = clampf(kb + signf(j.x) * STEP_BACK * k, -4.0 * S.PPM, 4.0 * S.PPM)
+	stagger = STAGGER * clampf(k, 1.0, 2.0)
 	if OS.is_debug_build() and Game.arg("qa") != "":
 		print("[event] flinch ", part.name, " dw=", snappedf(dw, 0.01), " kb=", roundi(kb))
 
@@ -433,6 +626,8 @@ func die(hit_part: BodyPart, point: Vector2, j: Vector2) -> void:
 	if not alive:
 		return
 	alive = false
+	ko = 0.0
+	_gu_t = -1.0
 	for p in _all_parts():
 		if p.driven:
 			_release(p)
@@ -538,6 +733,19 @@ func _fracture(part: BodyPart, s: float, channel: bool, dir: Vector2) -> void:
 			_link(i)
 	if channel and part.cut_across(s):
 		_check_sever(part, dir)
+
+## A heavy edge (sword, axe) with enough energy goes through a limb / the neck: the bone
+## breaks at the contact and the cut channel severs it (J needed per segment, a rough
+## fit of the real figures: a hand ~60 J, a neck ~200 J, a thigh beyond any hand-swung blade).
+const CHOP_J := {"hand": 60.0, "forearm": 140.0, "upperarm": 220.0, "shin": 230.0, "head": 200.0, "thigh": 450.0}
+func chop(part: BodyPart, point: Vector2, dir: Vector2, e: float) -> bool:
+	if not part.kind in CHOP_J or e < float(CHOP_J[part.kind]) or not part.attached:
+		return false
+	var s := part.axial(part.seg_local(point))
+	if part.kind == "head":   # through the neck
+		s = 0.04 * S.H
+	_fracture.call_deferred(part, clampf(s, maxf(part.lo, 0.0) + 3.0, minf(part.hi, float(S.SEG[part.idx][4]) * S.H) - 3.0), true, dir)
+	return true
 
 ## Severs any broken joint of part whose cut is crossed by a torn channel.
 func _check_sever(part: BodyPart, dir: Vector2) -> void:

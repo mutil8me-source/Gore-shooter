@@ -23,7 +23,6 @@ const RUN_SPEED := 4.5 * PPM          # run; mocap stride 2.64 m -> ~1.7 strides
 const ACCEL := 9.0 * PPM
 const STOP_DECEL := 14.0 * PPM        # braking while landing a jump to a stop
 const JUMP_V := 5.0 * PPM             # ~1.3 m jump
-const FIRE_INTERVAL := 0.1            # 600 rpm
 const GUN_LEN := 0.5 * H
 const SHOULDER := Vector2(0, -0.8 * H)
 const ZOOM := 1.89                     # camera zoom (x1.35 closer than round 3)
@@ -57,7 +56,6 @@ var phase := 0.0
 var run_phase := 0.0
 var run_w := 0.0
 var amp := 0.0
-var fire_cd := 0.0
 var recoil := 0.0
 var air_t := 0.0
 var coyote := 0.0
@@ -88,6 +86,8 @@ var hang_point := Vector2.ZERO
 var rig := PlayerRig.new()
 var cam := Camera2D.new()
 var grab: Grab
+var arms: Armory
+var _fire_drag := Vector2.ZERO
 var _cs := CollisionShape2D.new()
 # per-frame input (filled by _read_input)
 var _move := 0.0
@@ -120,6 +120,7 @@ var throw_k := 0.0
 func _ready() -> void:
 	Game.player = self
 	grab = Grab.new(self)
+	arms = Armory.new(self)
 	collision_layer = Game.LAYER_PLAYER
 	collision_mask = Game.LAYER_WORLD   # furniture stands against the back wall: you pass in front of it
 	floor_snap_length = 8.0
@@ -153,6 +154,9 @@ func _read_input() -> void:
 	elif hud.stick.length() > 0.3:
 		_aim_in = hud.stick.normalized()
 	_fire = hud.firing
+	_fire_drag = hud.fire_drag
+	if _fire_drag.length() > DRAG_THROW and arms.w()["kind"] == "bow":   # the bow aims like a throw: opposite the drag
+		_aim_in = -_fire_drag.normalized()
 	_jump = hud.jump
 	_run = hud.running
 	_grab = hud.grab or Input.is_physical_key_pressed(KEY_G)
@@ -177,11 +181,14 @@ func _read_input() -> void:
 		_grab = qa.get("grab", false) or Game.hud.grab
 		_grab_drag = qa.get("drag", _grab_drag)
 		_fire = qa.get("fire", false)
+		_fire_drag = qa.get("fdrag", Vector2.ZERO)
 		_run = qa_run
 		_punch = qa.get("punch", false) or Game.hud.punch
 		_kick = qa.get("kick", false) or Game.hud.kick
 		if qa.has("aim"):
 			_aim_in = qa["aim"]
+		if _fire_drag.length() > DRAG_THROW and arms.w()["kind"] == "bow":
+			_aim_in = -_fire_drag.normalized()
 
 func _autopilot() -> void:
 	var best: Enemy = null
@@ -233,18 +240,13 @@ func _physics_process(delta: float) -> void:
 			_climb_step(delta)
 		_:
 			_move_step(delta, pressed, released)
-	fire_cd -= delta
 	recoil = move_toward(recoil, 0.0, delta * 6.0)
 	_update_rig(delta)
 	grab.update(_hold_point(), delta)
 	_melee_step(delta)
 	if state != HANG and state != CLIMB:
 		Game.level.check_doors(self, delta)
-	if _fire and fire_cd <= 0.0 and not slung() and melee == 0:
-		if fire_cd < -0.3:
-			_event("fire")
-		fire_cd = FIRE_INTERVAL
-		_shoot()
+	arms.step(delta, _fire, _fire_drag)
 	cam.offset = cam_focus if cam_focus.is_finite() else cam.offset.lerp(aim * 90.0, clampf(delta * 3.0, 0.0, 1.0))
 
 ## Walking, running, jumping, flips and rolls (CharacterBody2D).
@@ -560,8 +562,9 @@ func _update_rig(delta: float) -> void:
 	var stock := Vector2(0.0, -0.012 * H) - aim_r * recoil * 0.03 * H
 	p.ik = true
 	p.hand_abs = false
-	p.hand_r = stock + aim_r * 0.13 * H + down * 0.035 * H
-	p.hand_l = stock + aim_r * 0.3 * H + down * 0.02 * H
+	var held := arms.hold(stock, aim_r, down)   # hands + weapon line for the current weapon
+	p.hand_r = held[0]
+	p.hand_l = held[1]
 	p.aim = aim_r
 	p.airborne = not is_on_floor() and air_t > 0.08 and state <= LAND_STOP
 	p.air_t = clampf(air_t * 3.0, 0.0, 1.0)
@@ -633,19 +636,22 @@ func _update_rig(delta: float) -> void:
 	_layers(p, delta)
 	p.finish(facing, delta)
 	var sh := p.pos[SkeletonDef.R_ARM]
-	var stock_fr := Vector2(sh.x * facing, sh.y) + stock
-	var muzzle_fr := stock_fr + aim_r * GUN_LEN
+	var sh_fr := Vector2(sh.x * facing, sh.y)
+	var stock_fr := sh_fr + (held[2] as Vector2)
+	var muzzle_fr := sh_fr + (held[3] as Vector2)
 	rig.facing = facing
 	rig.slung = slung()
 	if rig.slung:   # rifle across the back: hip to shoulder blade
 		var b := p.pos[SkeletonDef.HIPS] + Vector2(-0.07 * H * facing, -0.02 * H)
 		var t := p.pos[SkeletonDef.CHEST] + Vector2.from_angle(p.rot[SkeletonDef.CHEST] - PI * 0.5) * 0.14 * H + Vector2(-0.07 * H * facing, 0.0)
 		rig.gun_from = b
-		rig.gun_to = b + (t - b).normalized() * GUN_LEN
+		rig.gun_to = b + (t - b).normalized() * maxf((held[3] as Vector2).distance_to(held[2]), 0.3 * H)
 	else:
 		rig.gun_from = Vector2(stock_fr.x * facing, stock_fr.y)
 		rig.gun_to = Vector2(muzzle_fr.x * facing, muzzle_fr.y)
 	rig.flash = maxf(0.0, rig.flash - delta * 12.0)
+	rig.weapon = arms.cur
+	rig.bow_draw = arms.draw
 	rig.queue_redraw()
 	var gun_w := rig.transform * rig.gun_to
 	muzzle_pos = global_position + gun_w
@@ -676,7 +682,7 @@ func _layers(p: Pose, delta: float) -> void:
 	throw_t += delta
 	if throw_t < 0.35:   # follow-through after a throw
 		c += 0.24 * throw_k * sin(PI * throw_t / 0.35)
-	p.coil = c
+	p.coil = c + arms.coil()
 	p.stab = 0.65 if upright and state != LEAP else 0.0
 	p.smooth = true
 	var moved := (global_position.x - _last_x) * facing
@@ -749,6 +755,7 @@ func _strike() -> void:
 		var f := SkeletonDef.R_FOOT
 		tip = p.pos[f] + Vector2(Pose.TOE.x * facing, Pose.TOE.y).rotated(p.rot[f])
 	var at := global_position + rig.transform * tip
+	at.y += clampf(aim.y, -0.6, 0.6) * 0.25 * H   # aimed up / down: the blow lands higher / lower (the face, the groin)
 	var dir := Vector2(facing, -0.15 if melee == 1 else -0.3).normalized()
 	var mom := (PUNCH_P if melee == 1 else KICK_P)
 	_mq.transform = Transform2D(0.0, at)
@@ -760,12 +767,9 @@ func _strike() -> void:
 		if grab.bodies.has(o):
 			continue
 		if o is BodyPart and (o as BodyPart).enemy.alive and (o as BodyPart).attached:
-			var e := (o as BodyPart).enemy
-			if hit_e.has(e):
-				continue
-			hit_e[e] = true
-			e.blunt(o, at, dir * mom * PPM, 2.5 if melee == 1 else 8.0)
-			n += 1
+			var e := (o as BodyPart).enemy   # per man: the segment nearest the fist / foot takes it
+			if not hit_e.has(e) or (hit_e[e] as Node2D).global_position.distance_squared_to(at) > (o as Node2D).global_position.distance_squared_to(at):
+				hit_e[e] = o
 		elif o is Wood and melee == 2 and mom * PPM > Wood.BREAK_J:
 			(o as Wood).apply_impulse(dir * mom * PPM * 0.3, at - (o as Wood).global_position)
 			(o as Wood).break_at.call_deferred((o as Wood).to_local(at), dir)
@@ -774,9 +778,12 @@ func _strike() -> void:
 			var rb := o as RigidBody2D
 			rb.apply_impulse(dir * mom * PPM * 0.5, at - rb.global_position)
 			n += 1
+	for e: Enemy in hit_e:
+		e.blunt(hit_e[e], at, dir * mom * PPM, 2.5 if melee == 1 else 8.0, true)
+		n += 1
 	if n > 0 and state == HANG and is_instance_valid(_swing):   # the kick pushes you back: the swing reacts
 		_swing.apply_impulse(-dir * mom * PPM, at - _swing.global_position)
-	_event("%s hit=%d at=%s" % [["", "punch", "kick"][melee], n, at.round()])
+	_event("%s hit=%d at=%s aim=%s" % [["", "punch", "kick"][melee], n, at.round(), aim.snapped(Vector2(0.01, 0.01))])
 
 ## Arms wrapped round the shins in a tuck.
 func _tuck_arms(p: Pose) -> void:
@@ -787,29 +794,3 @@ func _tuck_arms(p: Pose) -> void:
 		p.rot[a] = p.rot[SkeletonDef.CHEST] - 1.9
 		p.rot[a + 1] = p.rot[shin] - 0.6
 		p.rot[a + 2] = p.rot[a + 1]
-
-func _shoot() -> void:
-	# do not spawn bullets inside walls: trace from shoulder to muzzle first;
-	# point blank: an enemy between shoulder and muzzle is shot from the shoulder
-	_sq.from = global_position + rig.transform * rig.pose.pos[SkeletonDef.R_ARM]
-	_sq.to = muzzle_pos
-	var hit := get_world_2d().direct_space_state.intersect_ray(_sq)
-	var b := Bullet.new()
-	b.velocity = aim.rotated(randf_range(-0.012, 0.012)) * Bullet.SPEED
-	if hit.is_empty():
-		b.position = muzzle_pos
-	elif hit["collider"] is BodyPart:
-		b.position = _sq.from
-	else:
-		b.position = hit["position"] - aim * 2.0
-	b.exclude.append(get_rid())
-	if is_instance_valid(_swing):
-		b.exclude.append(_swing.get_rid())
-	Game.fx_root.add_child(b)
-	recoil = 1.0
-	rig.flash = 1.0
-	var kick := -aim * Bullet.MASS * Bullet.MUZZLE_V * PPM   # real (tiny) recoil momentum
-	if is_instance_valid(_swing):
-		_swing.apply_central_impulse(kick)
-	else:
-		velocity.x += kick.x / SkeletonDef.BODY_MASS

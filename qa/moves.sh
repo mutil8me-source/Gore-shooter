@@ -7,7 +7,7 @@ fail=0
 t() { local out; out=$(timeout 90 $G --headless --path project -- --qa=$1 ${2:---noenemies} 2>&1 | grep "\[qa\]" | grep -v "carry phase"); echo "${out:-[qa] $1 FAIL (no result)}"; [[ $out == *PASS* && $out != *NAN* ]] || fail=1; }
 for s in flip fliphold roll ledge hang flipgrab carry shootwood grabbutton carrystable carrydoor meleebuttons hangkick runmelee enemyblock; do t $s; done
 t rooms --enemies
-for s in bodies throwhit throwbody flinch punch kick; do t $s --lab=one; done
+for s in bodies throwhit throwbody flinch punch kick ko; do t $s --lab=one; done
 t spray --lab=heart
 t headdecor --lab=one
 t throwcorpse --lab=one

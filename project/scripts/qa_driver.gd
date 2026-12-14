@@ -121,9 +121,10 @@ func t_hang() -> bool:
 		inp = {"grab": true, "move": 1.0 if i % 2 == 0 else -1.0, "aim": Vector2(1, 0.3)}
 		await wait(0.55)
 	var hung := pl.state == Player.HANG
+	var n0 := pl.arms.shots
 	inp = {"grab": true, "fire": true, "aim": Vector2(1, 0.2)}
 	await wait(0.25)
-	var shots := pl.fire_cd > -0.2 and pl.state == Player.HANG and not pl.rig.slung
+	var shots := pl.arms.shots > n0 and pl.state == Player.HANG and not pl.rig.slung
 	inp = {}
 	await wait(1.5)
 	detail = "hung=%s swing=%.2f rad fired=%s states=%s" % [hung, max_swing, shots, states.keys()]
@@ -470,6 +471,163 @@ func t_punch() -> bool:
 	var hp := e.health
 	detail = "hp=%d alive=%s stagger=%.2f states=%s" % [roundi(hp), e.alive, e.stagger, states.keys()]
 	return hp < 100.0
+
+## KO (round 7): repeated punches to the head knock a man out (limp, alive), he comes round
+## and stands up again (blended from where he lies); a kick low makes him guard the groin.
+func t_ko() -> bool:
+	var e: Enemy = Game.enemies[0]
+	e.ai = false
+	await _place(Vector2(e.root_pos.x - 0.42 * SkeletonDef.H, -10))
+	var n := 0
+	var guards := {}
+	while e.ko <= 0.0 and e.alive and n < 12:
+		await _place(Vector2(e.root_pos.x - 0.42 * SkeletonDef.H, -10))
+		inp = {"punch": true, "aim": Vector2(1, -0.35).normalized()}
+		await wait(0.1)
+		inp = {"aim": Vector2(1, -0.35).normalized()}
+		for k in 6:
+			await wait(0.1)
+			if e.guard != Enemy.G_NONE:
+				guards[e.guard] = 1
+		n += 1
+	var ko_ok := e.ko > 0.0 and e.alive
+	var hips_down := 0.0
+	for k in 20:
+		await wait(0.1)
+		hips_down = maxf(hips_down, e.parts[SkeletonDef.HIPS].global_position.y - (e.root_pos.y - 0.53 * SkeletonDef.H))
+	e.ko = minf(e.ko, 0.5)   # (skip the rest of the nap)
+	await wait(1.0)
+	var getting := e._gu_t >= 0.0
+	await wait(Enemy.GETUP_T + 0.5)
+	var head_y := e.parts[SkeletonDef.HEAD].global_position.y - e.root_pos.y
+	var up := e.alive and e.ko <= 0.0 and e._gu_t < 0.0 and head_y < -0.8 * SkeletonDef.H
+	detail = "KO after %d punches (hp=%d daze=%.2f) guards seen=%s, getting up=%s, standing=%s head %.2fH alive=%s" % [n, roundi(e.health), e.daze, guards.keys(), getting, up, head_y / SkeletonDef.H, e.alive]
+	return ko_ok and getting and up and guards.has(Enemy.G_FACE)
+
+## WEAPONS (round 7): each gun into a fresh man 4 m away for 1.6 s of held trigger: rounds per
+## second vs the weapon's interval (semi-auto: one per press - QA presses every frame), pellets
+## per shot, muzzle energy 1/2 m v^2 against the table, recoil momentum, magazine -> reload.
+func t_weapons() -> bool:
+	var ok := true
+	var out := []
+	var x0 := pl.global_position.x
+	for wi in [Weapons.RIFLE, Weapons.HANDGUN, Weapons.SHOTGUN]:
+		var e: Enemy = Game.main.spawn_enemy(Vector2(x0 + 4.0 * Player.PPM, 0.0), "qa%d" % wi)
+		await _place(Vector2(x0, -10))
+		pl.arms.select(wi)
+		var x: Dictionary = Weapons.W[wi]
+		await wait(0.3)
+		var n0 := pl.arms.shots
+		var pellets := 0
+		var aim := (e.parts[SkeletonDef.CHEST].global_position - pl.global_position - Player.SHOULDER).normalized()
+		inp = {"fire": true, "autofire": true, "aim": aim}
+		var t := 0.0
+		var reloaded := false
+		while t < 1.6:
+			await get_tree().physics_frame
+			t += get_physics_process_delta_time()
+			if pellets == 0 and pl.arms.shots > n0:
+				for b in Game.fx_root.get_children():
+					if b is Bullet and not b.is_queued_for_deletion():
+						pellets += 1
+			reloaded = reloaded or pl.arms.reload_t > 0.0
+		inp = {}
+		var n := pl.arms.shots - n0
+		var rate := n / 1.6
+		var e_ok := absf(float(pl.arms.last["e"]) - Weapons.energy(x)) < 1.0
+		var want := minf(1.0 / float(x["interval"]), float(x["mag"]) / 1.6)
+		var r_ok := rate > want * 0.6 and rate < want * 1.2
+		var p_ok := pellets == int(x["n"])
+		ok = ok and e_ok and r_ok and p_ok
+		out.append("%s: %.1f rounds/s (max %.1f) pellets %d E=%d J p=%.1f kg m/s reload=%s man alive=%s hp=%d" % [x["name"], rate, 1.0 / float(x["interval"]), pellets, roundi(pl.arms.last["e"]), pl.arms.last["p"], reloaded, e.alive, roundi(e.health)])
+		await wait(0.5)
+	detail = " | ".join(out)
+	return ok
+
+## BOW: full draw by dragging FIRE (aim = opposite the drag), loose, track the arrow against
+## the analytic parabola (80 m/s, g = 9.8); it sticks where it lands.
+func t_bow() -> bool:
+	pl.arms.select(Weapons.BOW)
+	await wait(0.4)
+	var aim := Vector2(cos(-0.08), sin(-0.08))
+	inp = {"fire": true, "fdrag": -aim * 160.0}
+	await wait(0.4)
+	var drawn := pl.arms.draw
+	var stuck0 := get_tree().get_nodes_in_group("stuck").size()
+	inp = {"fdrag": -aim * 160.0}
+	var arrow: Bullet = null
+	for k in 10:
+		await get_tree().physics_frame
+		for b in Game.fx_root.get_children():
+			if b is Bullet and b.arrow:
+				arrow = b
+		if arrow:
+			break
+	if arrow == null:
+		detail = "no arrow (draw %.2f)" % drawn
+		return false
+	var p0 := arrow.global_position
+	var v0 := arrow.velocity
+	var t := 0.0
+	var dev := 0.0
+	var last := p0
+	while is_instance_valid(arrow) and not arrow.is_queued_for_deletion() and t < 3.0:
+		await get_tree().physics_frame
+		if not is_instance_valid(arrow) or arrow.is_queued_for_deletion():
+			break
+		t += get_physics_process_delta_time()
+		var want := p0 + v0 * t + Vector2(0.0, 0.5 * Game.GRAVITY * t * t)
+		dev = maxf(dev, arrow.global_position.distance_to(want))
+		last = arrow.global_position
+	await wait(0.1)
+	var stuck := get_tree().get_nodes_in_group("stuck").size() - stuck0
+	detail = "draw %.2f, v0 %.1f m/s at %.1f deg, flew %.2f s %.1f m, drop %.2f m, max deviation from the parabola %.1f px, stuck %d" % [drawn, v0.length() / Player.PPM,
+		rad_to_deg(-v0.angle()), t, (last.x - p0.x) / Player.PPM, (last.y - p0.y) / Player.PPM, dev, stuck]
+	return drawn > 0.95 and absf(v0.length() / Player.PPM - 80.0) < 1.0 and dev < 3.0 and stuck == 1 and t > 0.1
+
+## MELEE WEAPONS: knife, sword, axe, hammer each swung at a fresh man: the swing lands
+## (contact through the hilt-tip sweep), energy / bones per weapon; the hammer is blunt.
+func t_blades() -> bool:
+	var ok := true
+	var out := []
+	var x0 := pl.global_position.x - 2.5 * Player.PPM
+	for wi in [Weapons.KNIFE, Weapons.SWORD, Weapons.AXE, Weapons.HAMMER]:
+		var x: Dictionary = Weapons.W[wi]
+		x0 += 2.5 * Player.PPM   # (clear of the last man)
+		var e: Enemy = Game.main.spawn_enemy(Vector2(x0 + (0.32 + float(x["reach"]) * 0.6) * SkeletonDef.H, 0.0), "qa%d" % wi)
+		await _place(Vector2(x0, -10))
+		pl.arms.select(wi)
+		await wait(0.4)
+		var n0 := pl.arms.shots
+		var hp := e.health
+		var aim := (e.parts[SkeletonDef.CHEST].global_position - pl.global_position - Player.SHOULDER).normalized()
+		inp = {"fire": true, "aim": aim}
+		await wait(0.1)
+		inp = {"aim": aim}
+		await wait(float(x["t"]) + 0.3)
+		var landed := pl.arms.shots > n0
+		ok = ok and landed
+		out.append("%s: landed=%s %s hp %d -> %d alive=%s ko=%s" % [x["name"], landed, pl.arms.last, roundi(hp), roundi(e.health), e.alive, e.ko > 0.0])
+	# the axe edge straight through a forearm and a neck (the chop path the swing takes): does it sever?
+	x0 += 2.5 * Player.PPM
+	var m: Enemy = Game.main.spawn_enemy(Vector2(x0, 0.0), "qa_chop")
+	m.ai = false
+	await wait(0.5)
+	var ax: Dictionary = Weapons.W[Weapons.AXE]
+	var pj := {"m": ax["em"], "stop": ax["stop"], "flesh": ax["flesh"], "cut": true, "dmg": ax["dmg"], "gain": 1.0}
+	var sev := []
+	for seg in [SkeletonDef.R_FORE, SkeletonDef.HEAD]:
+		var part: BodyPart = m.parts[seg]
+		var at := part.seg_global(Vector2(0.0, 0.07 * SkeletonDef.H * part.axis if seg == SkeletonDef.R_FORE else 0.04 * SkeletonDef.H * part.axis))
+		var att := part.attached
+		m.on_part_hit(part, at - Vector2(0.0, 6.0), Vector2(0.15, 1.0).normalized() * float(ax["tv"]) * Player.PPM, pj)
+		m.chop(part, at, Vector2(0.15, 1.0).normalized(), 0.5 * float(ax["em"]) * float(ax["tv"]) ** 2)
+		await wait(0.3)
+		sev.append("%s severed=%s" % [part.kind, m.pieces.any(func(q: BodyPart) -> bool: return is_instance_valid(q) and q.kind == part.kind and not q.attached)])
+	out.append("axe chop: " + ", ".join(sev))
+	ok = ok and not ", ".join(sev).contains("false")
+	detail = " | ".join(out)
+	return ok
 
 ## KICK: front kick into a living enemy (blunt hit) and into a chair (smashes it)
 func t_kick() -> bool:

@@ -138,9 +138,16 @@ func _draw() -> void:
 		for d in dmg.decor:
 			draw_colored_polygon(d[0], d[1] * sh)
 
-## Bullet impact. vel in px/s (world). Returns {exit, vel, stopped, energy (J deposited),
+## Projectile / blade impact. vel in px/s (world). Returns {exit, vel, stopped, energy (J deposited),
 ## organs (bitmask), bones (Array of [local point, bone index]), shatter, spine, channel}.
-func take_hit(point: Vector2, vel: Vector2) -> Dictionary:
+## pj (round 7, Weapons.proj): m = mass kg (default the 5.56 bullet), stop = m/s below which it
+## lodges, flesh = tissue drag length factor (arrows / blades cut rather than tumble: shorter),
+## cut = always a torn channel (an edge opens the whole path), gain = momentum transfer factor.
+func take_hit(point: Vector2, vel: Vector2, pj: Dictionary = {}) -> Dictionary:
+	var m: float = pj.get("m", Bullet.MASS)
+	var stop_v: float = pj.get("stop", STOP_V)
+	var fk: float = pj.get("flesh", 1.0)
+	var gain: float = pj.get("gain", Bullet.IMPACT_GAIN)
 	var fl := Vector2(facing, 1.0)
 	var a := seg_local(point)
 	var u := (vel.rotated(-global_rotation) * fl).normalized()
@@ -154,7 +161,7 @@ func take_hit(point: Vector2, vel: Vector2) -> Dictionary:
 			out["exit"] = point
 			out["energy"] = 0.0
 			out["channel"] = false
-			apply_impulse((vel - (res[1] as Vector2)) * Bullet.MASS * Bullet.IMPACT_GAIN, point - global_position)
+			apply_impulse((vel - (res[1] as Vector2)) * m * gain, point - global_position)
 			return out
 		vel = res[1]
 	_inner()
@@ -167,7 +174,7 @@ func take_hit(point: Vector2, vel: Vector2) -> Dictionary:
 			span = (x - a).dot(u)
 			b = x
 	var v := vel.length() / PPM
-	var e0 := 0.5 * Bullet.MASS * v * v
+	var e0 := 0.5 * m * v * v
 	var bl := Anatomy.bones(kind)
 	var s := 0.0
 	var lung := false
@@ -175,7 +182,7 @@ func take_hit(point: Vector2, vel: Vector2) -> Dictionary:
 	var turn := 0.0
 	var z := float(Game.arg("lat")) if Game.arg("lat") != "" else randf_range(-1.0, 1.0)
 	for e in Anatomy.trace(kind, a, b, z):
-		v *= exp(-(e[0] - s) / PPM / (Anatomy.LUNG_L if lung else Anatomy.FLESH_L))
+		v *= exp(-(e[0] - s) / PPM / ((Anatomy.LUNG_L if lung else Anatomy.FLESH_L) * fk))
 		s = e[0]
 		if e[1] == Anatomy.ORGAN:
 			if e[3]:
@@ -188,7 +195,7 @@ func take_hit(point: Vector2, vel: Vector2) -> Dictionary:
 			continue   # passes through the existing fracture
 		var bone: Array = bl[e[2]]
 		var absorb: float = bone[-2]
-		var energy := 0.5 * Bullet.MASS * v * v
+		var energy := 0.5 * m * v * v
 		var shatter := Game.roll("shatter", SHATTER_P)
 		dmg.breaks.append(Vector3(p.x, p.y, 3.5 if shatter else 2.0))
 		out["bones"].append([p, e[2]])
@@ -198,24 +205,24 @@ func take_hit(point: Vector2, vel: Vector2) -> Dictionary:
 			stop_s = s   # cracks the bone and lodges in it
 			v = 0.0
 			break
-		v = sqrt(2.0 * (energy - absorb) / Bullet.MASS)
+		v = sqrt(2.0 * (energy - absorb) / m)
 		turn += randf_range(-1.0, 1.0) * 0.6 * absorb / energy   # bone deflects the bullet
 	if stop_s < 0.0:
-		v *= exp(-(span - s) / PPM / (Anatomy.LUNG_L if lung else Anatomy.FLESH_L))
-		if v < STOP_V:
+		v *= exp(-(span - s) / PPM / ((Anatomy.LUNG_L if lung else Anatomy.FLESH_L) * fk))
+		if v < stop_v:
 			stop_s = span
 			v = 0.0
 	var exited := stop_s < 0.0 and span > 1.0
-	var channel := exited and Game.roll("channel", CHANNEL_P)
+	var channel: bool = (exited and Game.roll("channel", CHANNEL_P)) or (pj.get("cut", false) and span > 1.0)
 	out["stopped"] = not exited
-	out["energy"] = e0 - 0.5 * Bullet.MASS * v * v
+	out["energy"] = e0 - 0.5 * m * v * v
 	out["exit"] = seg_global(b)
 	out["vel"] = (u.rotated(turn) * fl).rotated(global_rotation) * v * PPM
 	out["channel"] = channel
 	dmg.organs |= out["organs"]
-	_wound(a, b if exited else a + u * maxf(stop_s, 0.0), exited, channel, out)
-	# real momentum transfer: what the bullet lost (kg * px/s)
-	apply_impulse((vel - (out["vel"] as Vector2)) * Bullet.MASS * Bullet.IMPACT_GAIN, point - global_position)
+	_wound(a, b if exited else a + u * maxf(stop_s, 0.0), exited or (channel and stop_s > 1.0), channel, out)
+	# momentum transfer: what the projectile lost (kg * px/s), x gain (see Bullet.IMPACT_GAIN)
+	apply_impulse((vel - (out["vel"] as Vector2)) * m * gain, point - global_position)
 	return out
 
 func _inner() -> Damage:
