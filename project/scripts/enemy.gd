@@ -379,7 +379,9 @@ func _think(delta: float) -> void:
 			_set_facing(signf(d.x))
 			# walk unless blocked by a wall or a ledge
 			if not _walk_blocked(space) and _cast(space, Vector2(facing * 30.0, -10), Vector2(facing * 30.0, 70)):
-				target_speed = WALK_SPEED
+				target_speed = WALK_SPEED * (0.35 if guard_t > 0.0 else 1.0)
+			if pl.exposure < 0.25 and absf(d.x) > 3.0 * S.PPM:   # the player is in cover: he hangs back
+				target_speed = 0.0
 	var speed := lerpf(amp * WALK_SPEED, target_speed, clampf(delta * 4.0, 0.0, 1.0)) * (0.3 if stagger > 0.0 else 1.0)
 	amp = speed / WALK_SPEED
 	var dx := facing * speed * delta + kb * delta

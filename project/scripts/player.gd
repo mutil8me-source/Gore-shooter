@@ -87,6 +87,15 @@ var rig := PlayerRig.new()
 var cam := Camera2D.new()
 var grab: Grab
 var arms: Armory
+## Round 7 crouch / cover: a toggle (CROUCH button, C), blended in with crouch_w (a layer on
+## every ground animation: walk, run is off, fire, punch, kick, carry, landings); the body
+## capsule shrinks. exposure = share of 5 body points (head, chest, hips, knees) the nearest
+## man can see past walls / furniture (rays every 0.25 s); under 0.25 he stops advancing.
+const CROUCH_DROP := 0.28 * H
+var crouch_on := false
+var crouch_w := 0.0
+var exposure := 1.0
+var _exp_t := 0.0
 var _fire_drag := Vector2.ZERO
 var _cs := CollisionShape2D.new()
 # per-frame input (filled by _read_input)
@@ -154,6 +163,7 @@ func _read_input() -> void:
 	elif hud.stick.length() > 0.3:
 		_aim_in = hud.stick.normalized()
 	_fire = hud.firing
+	crouch_on = hud.crouch
 	_fire_drag = hud.fire_drag
 	if _fire_drag.length() > DRAG_THROW and arms.w()["kind"] == "bow":   # the bow aims like a throw: opposite the drag
 		_aim_in = -_fire_drag.normalized()
@@ -182,6 +192,7 @@ func _read_input() -> void:
 		_grab_drag = qa.get("drag", _grab_drag)
 		_fire = qa.get("fire", false)
 		_fire_drag = qa.get("fdrag", Vector2.ZERO)
+		crouch_on = qa.get("crouch", false)
 		_run = qa_run
 		_punch = qa.get("punch", false) or Game.hud.punch
 		_kick = qa.get("kick", false) or Game.hud.kick
@@ -247,16 +258,17 @@ func _physics_process(delta: float) -> void:
 	if state != HANG and state != CLIMB:
 		Game.level.check_doors(self, delta)
 	arms.step(delta, _fire, _fire_drag)
+	_crouch_step(delta)
 	cam.offset = cam_focus if cam_focus.is_finite() else cam.offset.lerp(aim * 90.0, clampf(delta * 3.0, 0.0, 1.0))
 
 ## Walking, running, jumping, flips and rolls (CharacterBody2D).
 func _move_step(delta: float, pressed: bool, released: bool) -> void:
 	var load_k := clampf(1.0 - grab.mass / 160.0, 0.45, 1.0) if grab.mode != Grab.NONE else 1.0
-	var running := _run and _move * facing > 0.2 and state != LAND_STOP
+	var running := _run and _move * facing > 0.2 and state != LAND_STOP and crouch_w < 0.3
 	if state == ROLL:   # rolling without slipping
 		velocity.x = spin_dir * spin_w * ROLL_R
 	else:
-		var target := 0.0 if state == LAND_STOP else clampf(_move, -1.0, 1.0) * (RUN_SPEED if running else MAX_SPEED) * load_k
+		var target := 0.0 if state == LAND_STOP else clampf(_move, -1.0, 1.0) * (RUN_SPEED if running else MAX_SPEED) * load_k * (1.0 - 0.55 * crouch_w)
 		if melee == 2 and is_on_floor() and run_w < 0.2:   # standing on one leg (a running kick keeps its stride)
 			target *= 0.25
 		velocity.x = move_toward(velocity.x, target, (STOP_DECEL if state == LAND_STOP else ACCEL) * delta)
@@ -304,8 +316,10 @@ func _move_step(delta: float, pressed: bool, released: bool) -> void:
 ## Flip / roll progress, and easing back upright after a swing release.
 func _spin_step(delta: float) -> void:
 	match state:
-		FLIP:
-			spin += spin_w * delta
+		FLIP:   # angular momentum is kept: slower while the body is open at takeoff, fast in the tuck
+			var left0 := spin_to - spin
+			var tk := clampf((state_t - 0.05) * 6.0, 0.0, 1.0) * (clampf(left0 / 1.2, 0.0, 1.0) if not _jump else 1.0)
+			spin += spin_w * (0.7 + 0.3 * tk) * delta
 			if _jump:   # held: keep somersaulting
 				spin_to = ceilf(spin / TAU) * TAU
 			if is_on_floor():
@@ -568,6 +582,13 @@ func _update_rig(delta: float) -> void:
 	p.aim = aim_r
 	p.airborne = not is_on_floor() and air_t > 0.08 and state <= LAND_STOP
 	p.air_t = clampf(air_t * 3.0, 0.0, 1.0)
+	# stairs: the floor slope under the feet (rise per px forward) for the pose's stair layer
+	var sl := 0.0
+	if is_on_floor() and state <= LAND_STOP and spin == 0.0:
+		var n := get_floor_normal()
+		sl = clampf(n.x / n.y * facing, -1.0, 1.0) if absf(n.y) > 0.3 else 0.0
+	p.slope = move_toward(p.slope, sl, delta * 4.0)
+	p.jump_u = clampf((velocity.y + JUMP_V) / (2.0 * JUMP_V), 0.0, 1.0) if p.airborne and state == GROUND else -1.0
 	p.lean = aim_r.y * 0.12
 	p.head = aim_r.y * 0.35
 	p.walk_angles(phase, amp)
@@ -601,7 +622,7 @@ func _update_rig(delta: float) -> void:
 			p.lift_w = 1.0
 		FLIP:   # tuck in, hold the tuck, open out over the last ~70 degrees
 			var left := spin_to - spin
-			var u := minf(0.45, state_t * 3.0) if left > 1.2 or _jump else lerpf(0.75, 0.45, left / 1.2)
+			var u := minf(0.45, maxf(0.0, state_t - 0.05) * 3.2) if left > 1.2 or _jump else lerpf(0.75, 0.45, left / 1.2)   # (a beat of set / push before the tuck)
 			p.clip_rel(MocapData.TUCK, u, false, 1.0)
 			_tuck_arms(p)
 			p.lift = pivot_y
@@ -621,6 +642,19 @@ func _update_rig(delta: float) -> void:
 				p.hand_abs = true
 				p.hand_r = _rig_point(_ledge_edge + Vector2(-facing * 3.0, -2.0))
 				p.hand_l = _rig_point(_ledge_edge + Vector2(-facing * 6.0, -2.0))
+			# round 7: the feet scramble up the wall face (alternating steps), then the near knee
+			# comes up onto the ledge and the body mantles over it
+			var wall := _ledge_edge.x - facing * 5.0
+			var scr := 1.0 - smoothstep(0.4, 0.58, u)
+			for k in 2:
+				var ph := u / 0.55 * 2.0 + 0.5 * k
+				var dy := lerpf(0.78, 0.32, clampf(u / 0.55, 0.0, 1.0)) * H - 0.1 * H * absf(sin(PI * ph))
+				p.foot_to[k] = _rig_point(Vector2(wall, _ledge_edge.y + dy))
+				p.foot_w[k] = scr
+			var knee_w := smoothstep(0.45, 0.6, u) * (1.0 - smoothstep(0.82, 0.95, u))
+			if knee_w > 0.0:   # near leg: knee onto the top, foot tucked behind it
+				p.foot_to[0] = _rig_point(_ledge_edge + Vector2(facing * 0.02 * H, -0.02 * H))
+				p.foot_w[0] = knee_w
 		HANG:   # mocap swing shape indexed by the swing angle and direction
 			var a := clampf(rad_to_deg(spin), -49.0, 49.0)
 			var u := 0.56 * (a + 49.0) / 98.0 if _swing.angular_velocity * facing >= 0.0 else 0.56 + 0.44 * (49.0 - a) / 98.0
@@ -633,7 +667,11 @@ func _update_rig(delta: float) -> void:
 			p.hand_r = sh + stock + aim_r * 0.24 * H + down * 0.03 * H
 	if melee != 0:
 		_melee_pose(p)
+	if state != CLIMB:
+		p.foot_w[0] = 0.0
+		p.foot_w[1] = 0.0
 	_layers(p, delta)
+	p.crouch = crouch_w * (1.0 - run_w) if state <= LAND_STOP and spin == 0.0 else 0.0
 	p.finish(facing, delta)
 	var sh := p.pos[SkeletonDef.R_ARM]
 	var sh_fr := Vector2(sh.x * facing, sh.y)
@@ -794,3 +832,37 @@ func _tuck_arms(p: Pose) -> void:
 		p.rot[a] = p.rot[SkeletonDef.CHEST] - 1.9
 		p.rot[a + 1] = p.rot[shin] - 0.6
 		p.rot[a + 2] = p.rot[a + 1]
+
+func _crouch_step(delta: float) -> void:
+	var can := state == GROUND or state == LAND_RUN or state == LAND_STOP
+	var w0 := crouch_w
+	crouch_w = move_toward(crouch_w, 1.0 if crouch_on and can else 0.0, delta * (5.0 if can else 10.0))
+	if crouch_w != w0:
+		var cap := _cs.shape as CapsuleShape2D
+		cap.height = 0.96 * H - CROUCH_DROP * crouch_w
+		_cs.position.y = -cap.height * 0.5 - 1.0
+	_exp_t -= delta
+	if _exp_t > 0.0:
+		return
+	_exp_t = 0.25
+	var best: Enemy = null
+	var bd := 15.0 * PPM
+	for e in Game.enemies:
+		var d := absf(e.root_pos.x - global_position.x)
+		if e.alive and e.ko <= 0.0 and d < bd and absf(e.root_pos.y - global_position.y) < 300.0:
+			bd = d
+			best = e
+	if best == null:
+		exposure = 1.0
+		return
+	var eye := best.parts[SkeletonDef.HEAD].global_position
+	var space := get_world_2d().direct_space_state
+	_q.collision_mask = Game.LAYER_WORLD | Game.LAYER_PROP
+	var seen := 0
+	for i in [SkeletonDef.HEAD, SkeletonDef.CHEST, SkeletonDef.HIPS, SkeletonDef.R_SHIN, SkeletonDef.L_SHIN]:
+		_q.from = eye
+		_q.to = global_position + rig.transform * rig.pose.pos[i]
+		if space.intersect_ray(_q).is_empty():
+			seen += 1
+	_q.collision_mask = Game.LAYER_WORLD
+	exposure = seen / 5.0

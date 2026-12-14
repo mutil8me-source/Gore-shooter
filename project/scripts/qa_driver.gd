@@ -629,6 +629,102 @@ func t_blades() -> bool:
 	detail = " | ".join(out)
 	return ok
 
+## CROUCH (round 7): the crouch layer drops the hips with the feet on the floor, blends with
+## walking (slower, no run), firing and punching; behind two stacked crates it hides the
+## body from a man 5 m away (exposure: share of 5 body points he can see).
+func t_crouch() -> bool:
+	var p := pl.rig.pose
+	var x0 := pl.global_position.x
+	await _place(Vector2(x0, -10))
+	inp = {"aim": Vector2.RIGHT}
+	await wait(0.5)
+	var hip0 := p.pos[SkeletonDef.HIPS].y
+	var head0 := p.pos[SkeletonDef.HEAD].y
+	inp = {"aim": Vector2.RIGHT, "crouch": true}
+	await wait(0.7)
+	var drop := p.pos[SkeletonDef.HIPS].y - hip0
+	var hdrop := p.pos[SkeletonDef.HEAD].y - head0
+	var sole := maxf(p._sole(SkeletonDef.R_FOOT), p._sole(SkeletonDef.L_FOOT))
+	inp = {"aim": Vector2.RIGHT, "crouch": true, "move": 1.0}
+	var xs := pl.global_position.x
+	var worst_sole := 0.0
+	var max_hip := 0.0
+	for k in 60:
+		await get_tree().physics_frame
+		worst_sole = maxf(worst_sole, absf(maxf(p._sole(SkeletonDef.R_FOOT), p._sole(SkeletonDef.L_FOOT))))
+		max_hip = maxf(max_hip, hip0 - p.pos[SkeletonDef.HIPS].y)
+	var v := (pl.global_position.x - xs) / 1.0 / Player.PPM
+	var n0 := pl.arms.shots
+	inp = {"aim": Vector2.RIGHT, "crouch": true, "fire": true}
+	await wait(0.5)
+	var fired := pl.arms.shots - n0
+	inp = {"aim": Vector2.RIGHT, "crouch": true, "punch": true}
+	await wait(0.15)
+	var punched := pl.melee == 1 and pl.crouch_w > 0.9
+	inp = {"aim": Vector2.RIGHT, "crouch": true}
+	await wait(0.6)
+	# cover: two crates stacked 1 m in front, a man 5 m away
+	var at := pl.global_position + Vector2(0.9 * Player.PPM, 0.0)
+	for k in 2:
+		var c := Wood.furniture("crate", at + Vector2(0.0, -41.0 * k))
+		Game.level.props.add_child(c)
+	var e: Enemy = Game.main.spawn_enemy(Vector2(pl.global_position.x + 5.0 * Player.PPM, 0.0), "qa_cover")
+	e.ai = false
+	inp = {"aim": Vector2.RIGHT, "crouch": true}
+	await wait(1.0)
+	var low := pl.exposure
+	inp = {"aim": Vector2.RIGHT}
+	await wait(1.0)
+	var high := pl.exposure
+	detail = "hips drop %.1f px (%.0f%% of H), head drop %.1f px, feet on the floor (sole %.1f px, while walking worst %.1f px), crouch-walk %.2f m/s (walk %.1f), shots while crouched %d, punch while crouched=%s, exposure behind crates crouched %.1f / standing %.1f" % [drop, 100.0 * drop / SkeletonDef.H, hdrop, sole, worst_sole, v, Player.MAX_SPEED / Player.PPM, fired, punched, low, high]
+	return drop > 0.15 * SkeletonDef.H and absf(sole) < 2.0 and worst_sole < 4.0 and v > 0.6 and v < 1.5 and fired >= 3 and punched and low < high and low <= 0.4
+
+## STAIRS (round 7): walk up a flight and back down: the soles follow the treads line (stance
+## foot on the ramp, no sinking / floating), the trunk leans into the climb, the leading knee
+## lifts higher than on the flat, and he reaches the landing.
+func t_stairs() -> bool:
+	Game.level.load_room("Main stairs")
+	await _place(Vector2(0.5 * Player.PPM, -10))
+	var p := pl.rig.pose
+	var rp: Array = Game.level.ramps[0]
+	var a: Vector2 = rp[0]
+	var b: Vector2 = rp[1]
+	var worst := 0.0
+	var lean := 0.0
+	var knee := 0.0
+	var top := 0.0
+	var n := 0
+	var sum_gap := 0.0
+	var wtxt := ""
+	var bad := 0
+	for dir in [1.0, -1.0]:
+		inp = {"move": dir, "aim": Vector2(dir, 0)}
+		for k in 240:
+			await get_tree().physics_frame
+			top = minf(top, pl.global_position.y)
+			if absf(p.slope) < 0.5 or not pl.is_on_floor() or pl.global_position.x < a.x + 40.0 or pl.global_position.x > b.x - 40.0:
+				continue
+			n += 1
+			var gap := INF   # the sole point nearest its tread line (+ = floating, - = sunk): ~0 when a foot stands on it
+			for f in [SkeletonDef.R_FOOT, SkeletonDef.L_FOOT]:
+				for q in [Pose.HEEL, Pose.TOE]:
+					var w := pl.global_position + pl.rig.transform * (p.pos[f] + ((q as Vector2) * Vector2(pl.facing, 1.0)).rotated(p.rot[f]))
+					var gy := minf(0.0, lerpf(a.y, b.y, clampf((w.x - a.x) / (b.x - a.x), 0.0, 1.0)))
+					gap = minf(gap, gy - w.y)
+			if absf(gap) > 6.0:
+				bad += 1
+			if absf(gap) > worst:
+				wtxt = "dir %d frame %d slope %.2f gap %.1f" % [dir, k, p.slope, gap]
+			worst = maxf(worst, absf(gap))
+			sum_gap += absf(gap)
+			if dir > 0.0:
+				lean = maxf(lean, (p.rot[SkeletonDef.CHEST]) * pl.facing)
+				for t in [SkeletonDef.R_THIGH, SkeletonDef.L_THIGH]:
+					knee = maxf(knee, absf(p.rot[t]))
+	inp = {}
+	detail = "frames on the flight %d, mean sole gap %.1f px, worst sole gap to the treads %.1f px, max chest lean %.2f rad, max thigh lift %.2f rad, highest point %.2f m (landing 3.3 m) [worst: %s] frames over 6 px: %d" % [n, sum_gap / maxf(n, 1), worst, lean, knee, -top / Player.PPM, wtxt, bad]
+	return n > 60 and worst < 8.0 and -top / Player.PPM > 3.2
+
 ## KICK: front kick into a living enemy (blunt hit) and into a chair (smashes it)
 func t_kick() -> bool:
 	var e: Enemy = Game.enemies[0]

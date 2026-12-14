@@ -28,6 +28,7 @@ var breath := 0.0
 var head := 0.0
 var airborne := false
 var air_t := 0.5
+var jump_u := -1.0                # round 7: standing-jump flight 0 takeoff .. 0.5 apex .. 1 touchdown (-1: air_t shape)
 var ik := false                  # arms reach for hand_r / hand_l (offsets from the near shoulder, facing-right space)
 var hand_r := Vector2.ZERO
 var hand_l := Vector2.ZERO
@@ -42,6 +43,8 @@ var slope := 0.0                  # stairs under the feet: rise per px forward (
 var grip_seg := PackedInt32Array([-1, -1])                 # near / far hand grips a body point:
 var grip_loc := PackedVector2Array([Vector2.ZERO, Vector2.ZERO])   # segment and local point (facing right)
 var grip_w := PackedFloat32Array([0.0, 0.0])               # weight
+var foot_to := PackedVector2Array([Vector2.ZERO, Vector2.ZERO])   # round 7: rig-space foot targets (climbing: feet on the wall,
+var foot_w := PackedFloat32Array([0.0, 0.0])                      # a knee onto the ledge); weight
 var _snap := PackedFloat32Array() # last finished pose (facing right) for cross-fades
 var _snap_y := 0.0
 var _fade := 0.0
@@ -142,6 +145,8 @@ func fade(t: float) -> void:
 ## Leg/trunk angles of the walk cycle (no FK yet).
 func walk_angles(phase: float, amp: float) -> void:
 	var l := lean + 0.06 * amp
+	if airborne and jump_u >= 0.0:   # trunk: drives up and forward off the floor, upright at the apex, leans in for the landing
+		l += 0.12 * (1.0 - smoothstep(0.0, 0.25, jump_u)) + 0.1 * smoothstep(0.7, 1.0, jump_u)
 	rot[S.HIPS] = 0.03 * amp + l * 0.3
 	rot[S.SPINE] = rot[S.HIPS] + l * 0.4 + sin(phase * TAU * 2.0) * 0.015 * amp
 	rot[S.CHEST] = rot[S.SPINE] + l * 0.3 + breath
@@ -151,7 +156,14 @@ func walk_angles(phase: float, amp: float) -> void:
 		var hip: float
 		var knee: float
 		var ank := -10.0
-		if airborne:
+		if airborne and jump_u >= 0.0:   # push-off extension (toes pointed) -> knees drawn up over the apex -> legs reach down for the floor
+			var u := jump_u
+			var tuck := smoothstep(0.05, 0.4, u) * (1.0 - smoothstep(0.55, 0.9, u))
+			var ext := 1.0 - smoothstep(0.0, 0.18, u)
+			hip = lerpf(lerpf(18.0, 8.0, k), lerpf(62.0, 34.0, k), tuck) + lerpf(-6.0, 0.0, 1.0 - ext)
+			knee = lerpf(lerpf(22.0, 14.0, k), lerpf(95.0, 70.0, k), tuck) * (1.0 - 0.7 * ext)
+			ank = lerpf(-12.0 + 5.0 * k, -38.0, ext)
+		elif airborne:
 			hip = (35.0 if k == 0 else 8.0) * air_t + 4.0
 			knee = (70.0 if k == 0 else 35.0) * air_t + 6.0
 		else:
@@ -240,6 +252,11 @@ func _finish(facing: float, hip_y: float, delta := 0.0) -> void:
 		if plant:
 			y += squash * SQUASH_DEPTH
 		_plant(y, delta, facing)
+	for k in 2:
+		if foot_w[k] > 0.0:
+			var f := S.R_FOOT + 3 * k
+			_leg_ik(f, pos[f].lerp(foot_to[k] - Vector2(0.0, y), foot_w[k]))
+			rot[f] = lerpf(rot[f], rot[f - 1] - 0.3, foot_w[k])   # toes / ball of the foot against the wall
 	_last_y = y
 	for i in S.COUNT:
 		_last[i] = rot[i]
@@ -345,18 +362,22 @@ func _plant(y: float, delta: float, facing: float) -> void:
 			continue
 		var to := Vector2(lerpf(pos[f].x, _plant_x[k], w), pos[f].y - (sole[k] if on else 0.0) * w)
 		to.y -= slope * (to.x - pos[f].x)
-		var hip := pos[f - 2]
-		var d := clampf(hip.distance_to(to), 4.0, L_THIGH + L_SHIN - 0.2)
-		var base := (to - hip).angle()
-		var c := acos(clampf((L_THIGH * L_THIGH + d * d - L_SHIN * L_SHIN) / (2.0 * L_THIGH * d), -1.0, 1.0))
-		var k1 := hip + Vector2.from_angle(base + c) * L_THIGH
-		var k2 := hip + Vector2.from_angle(base - c) * L_THIGH
-		var knee := k1 if k1.x > k2.x else k2   # knees bend forward
-		var ankle := hip + (to - hip).normalized() * d
-		rot[f - 2] = rot_down(knee - hip)
-		rot[f - 1] = rot_down(ankle - knee)
-		pos[f - 1] = knee
-		pos[f] = ankle
+		_leg_ik(f, to)
+
+## Two-bone leg IK: the ankle of foot f to `to` (facing-right, after FK), knee forward.
+func _leg_ik(f: int, to: Vector2) -> void:
+	var hip := pos[f - 2]
+	var d := clampf(hip.distance_to(to), 4.0, L_THIGH + L_SHIN - 0.2)
+	var base := (to - hip).angle()
+	var c := acos(clampf((L_THIGH * L_THIGH + d * d - L_SHIN * L_SHIN) / (2.0 * L_THIGH * d), -1.0, 1.0))
+	var k1 := hip + Vector2.from_angle(base + c) * L_THIGH
+	var k2 := hip + Vector2.from_angle(base - c) * L_THIGH
+	var knee := k1 if k1.x > k2.x else k2   # knees bend forward
+	var ankle := hip + (to - hip).normalized() * d
+	rot[f - 2] = rot_down(knee - hip)
+	rot[f - 1] = rot_down(ankle - knee)
+	pos[f - 1] = knee
+	pos[f] = ankle
 
 static var _travel := PackedFloat32Array()
 ## Gait cycle length (px) at walk amplitude amp: how far the supporting foot sweeps back in one
