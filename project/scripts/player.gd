@@ -203,6 +203,12 @@ func _autopilot() -> void:
 		if _move != 0.0 and is_on_wall():
 			_jump = not jump_was_up
 
+## Stick pushed up (back doors), or qa "up" / E.
+func wants_up() -> bool:
+	if not qa.is_empty():
+		return qa.get("up", false)
+	return (Game.hud.stick.y < -0.6 and absf(Game.hud.stick.x) < 0.6) or Input.is_physical_key_pressed(KEY_E)
+
 ## Hands busy: the rifle is slung (two-handed carry, fireman's carry, climbing, tuck).
 func slung() -> bool:
 	return grab.mode == Grab.TWO or grab.mode == Grab.SHOULDER or state == CLIMB or state == FLIP or state == ROLL

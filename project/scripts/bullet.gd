@@ -75,6 +75,8 @@ func _physics_process(delta: float) -> void:
 			to = p
 		velocity = Vector2.ZERO
 		break
+	if Game.level.dangle:
+		Game.level.dangle.shot(global_position, to, velocity * MASS * 3.0)
 	global_position = to
 	queue_redraw()
 

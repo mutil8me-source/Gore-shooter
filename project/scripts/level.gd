@@ -23,7 +23,9 @@ var ramps: Array = []             # [Vector2 a, Vector2 b] stair flights (top li
 var hang_points := PackedVector2Array()
 var bounds := Rect2()
 var room := ""
-var room_i := 0
+var dangle: Dangle               # dangling things of the current room
+var _up_t := 0.0                  # s the stick has been held up at a back door
+var _up_lock := false
 var player_spawn := Vector2(2.0 * PPM, -10)
 var dead := {}                    # "Room#k" enemy spawn ids that died
 var gone := {}                    # "Room#k" furniture ids broken or carried away
@@ -41,11 +43,10 @@ func _ready() -> void:
 	props.name = "Props"
 	add_child(props)
 
-## Builds room `name`; the player arrives at its door on `side` (-1 left, +1 right, 0 = spawn).
-func load_room(name: String, side := 0) -> void:
+## Builds room `name`; the player arrives at its door number `door` (-1 = the room's spawn point).
+func load_room(name: String, door := -1) -> void:
 	_unload()
 	room = name
-	room_i = Rooms.index(name)
 	var d: Dictionary = Rooms.ROOMS[name]
 	var w: float = d.w * PPM
 	var h: float = d.h * PPM
@@ -56,17 +57,12 @@ func load_room(name: String, side := 0) -> void:
 	_lamps.clear()
 	_r(Rect2(-T, 0, w + 2 * T, T), "floor")
 	_r(Rect2(-T, -h - T, w + 2 * T, T), "ceiling")
-	for s in [-1, 1]:   # side walls with door openings + a stopper beyond each door
+	for s in [-1, 1]:   # side walls with door openings (one or two per wall) + a stopper beyond each door
 		var x := -T if s < 0 else w
-		var dy := Rooms.door_y(room_i, s)
-		if is_nan(dy):
-			_r(Rect2(x, -h, T, h), "wall")
-			continue
-		var top := -(dy + Rooms.DOOR_H) * PPM
-		_r(Rect2(x, -h, T, top + h), "wall")
-		if dy > 0.0:
-			_r(Rect2(x, -dy * PPM, T, dy * PPM), "wall")
-		_r(Rect2(x - 8.0 if s < 0 else x + T, top, 8.0, Rooms.DOOR_H * PPM), "door")
+		for r in wall_rects(name, s, w, h):
+			_r(r, "wall")
+		for dy: float in Rooms.wall_doors(name, s):
+			_r(Rect2(x - 8.0 if s < 0 else x + T, -(dy + Rooms.DOOR_H) * PPM, 8.0, Rooms.DOOR_H * PPM), "door")
 	for s in d.get("s", []):
 		_r(Rect2(s[0] * PPM, -s[1] * PPM, s[2] * PPM, s[3] * PPM), "slab")
 	for f in d.get("f", []):
@@ -104,6 +100,9 @@ func load_room(name: String, side := 0) -> void:
 		if drop > 0.0:
 			hang_points.append(p)
 	_geo.draw.connect(_draw_room.bind(_geo, d, w, h))
+	dangle = Dangle.new()
+	dangle.setup(d.get("hang", []), h)
+	_geo.add_child(dangle)
 	add_child(_geo)
 	move_child(_geo, 0)
 	# furniture
@@ -127,9 +126,10 @@ func load_room(name: String, side := 0) -> void:
 			Game.main.spawn_enemy(fp + Vector2(0, -10), id)
 	Game.blood.restore(_decals.get(name, []))
 	bounds = Rect2(-T, -h - T, w + 2 * T, h + 2 * T)
-	if side != 0:
-		var dy := Rooms.door_y(room_i, side)
-		player_spawn = Vector2(ENTRY if side < 0 else w - ENTRY, -dy * PPM - 4.0)
+	if door >= 0:
+		var dd: Dictionary = Rooms.doors(name)[door]
+		var x0: float = dd.x * PPM if dd.side == 0 else (ENTRY if dd.side < 0 else w - ENTRY)
+		player_spawn = Vector2(x0, -dd.y * PPM - 4.0)
 	elif d.has("qa"):
 		player_spawn = Vector2(d.qa.get("spawn", [1.0, 0.0])[0] * PPM, -4.0)
 	else:
@@ -213,25 +213,57 @@ func check_doors(pl: Player, delta: float) -> void:
 	if _cool > 0.0:
 		return
 	var w := bounds.end.x - T
-	var side := 0
-	if pl.position.x < 2.0:
-		side = -1
-	elif pl.position.x > w - 2.0:
-		side = 1
-	if side == 0:
-		return
-	var dy := Rooms.door_y(room_i, side)
-	if is_nan(dy) or absf(pl.position.y + dy * PPM) > 40.0:
-		return
-	_pending = [room_i + side, -side]
-	_fade = FADE
-	Game.hud.fade(FADE)
+	var ds := Rooms.doors(room)
+	if not pl.wants_up():
+		_up_lock = false   # (arriving through a back door with the stick still up does not go straight back)
+	_up_t = _up_t + delta if pl.wants_up() and not _up_lock else 0.0
+	for i in ds.size():
+		var dd: Dictionary = ds[i]
+		if absf(pl.position.y + dd.y * PPM) > 40.0:
+			continue
+		var go := false
+		if dd.side == 0:   # back door: stand in front of it, push the stick up
+			go = absf(pl.position.x - dd.x * PPM) < 0.4 * PPM and _up_t > 0.2 and pl.is_on_floor()
+		else:
+			go = pl.position.x < 2.0 if dd.side < 0 else pl.position.x > w - 2.0
+		if go:
+			_pending = [dd.to, dd.k]
+			_fade = FADE
+			_up_t = 0.0
+			Game.hud.fade(FADE)
+			return
+
+## Back door the player stands at (index) or -1: the HUD shows an "up" hint.
+func back_door_at(p: Vector2) -> int:
+	var ds := Rooms.doors(room)
+	for i in ds.size():
+		if ds[i].side == 0 and absf(p.x - ds[i].x * PPM) < 0.4 * PPM and absf(p.y + ds[i].y * PPM) < 40.0:
+			return i
+	return -1
+
+## Wall rects of side s (-1 / +1) with the door openings cut out.
+static func wall_rects(name: String, s: int, w: float, h: float) -> Array[Rect2]:
+	var x := -T if s < 0 else w
+	var out: Array[Rect2] = []
+	var y0 := -h   # top of the next wall piece
+	var ys := Rooms.wall_doors(name, s)
+	ys.sort()
+	ys.reverse()   # highest door first
+	for dy: float in ys:
+		var top := -(dy + Rooms.DOOR_H) * PPM
+		if top > y0:
+			out.append(Rect2(x, y0, T, top - y0))
+		y0 = -dy * PPM
+	if y0 < 0.0:
+		out.append(Rect2(x, y0, T, -y0))
+	return out
 
 func _swap(pl: Player) -> void:
 	var before := pl.position
 	var keep := _carried_set()
+	_up_lock = true
 	pl.grab.moved(Vector2.ZERO)   # held kinematic body dynamic for this step (no teleport velocity)
-	load_room(Rooms.ORDER[_pending[0]], _pending[1])
+	load_room(_pending[0], _pending[1])
 	var shift := player_spawn - before
 	pl.position = player_spawn
 	pl.velocity.x *= 0.5
@@ -276,19 +308,24 @@ func _draw_room(ci: CanvasItem, d: Dictionary, w: float, h: float) -> void:
 		ci.draw_rect(Rect2(0, -0.92 * PPM, w, 4), Color(0.95, 0.92, 0.85, 0.7))
 	ci.draw_rect(Rect2(0, -0.12 * PPM, w, 0.12 * PPM), (th[3] as Color).darkened(0.55))   # skirting board
 	ci.draw_rect(Rect2(0, -h, w, 0.08 * PPM), Color(0.95, 0.94, 0.9, 0.5))             # cornice
-	for sd in [-1, 1]:   # door frames (door leaf swung open against the wall)
-		var dy := Rooms.door_y(room_i, sd)
-		if is_nan(dy):
-			continue
-		var x := 0.0 if sd < 0 else w
-		var y1 := -dy * PPM
+	for dd in Rooms.doors(room):   # door frames (side doors: leaf swung open against the wall; back doors: a dark doorway)
+		var y1: float = -dd.y * PPM
 		var y0 := y1 - Rooms.DOOR_H * PPM
-		ci.draw_rect(Rect2(x - T if sd < 0 else x, y0, T, y1 - y0), Color(0.04, 0.04, 0.05))
-		ci.draw_rect(Rect2(x - 4 if sd < 0 else x - 2, y0 - 6, 6, y1 - y0 + 6), Color(0.85, 0.82, 0.75))
-		var lx := x + (6.0 if sd < 0 else -0.62 * PPM)
+		if dd.side == 0:
+			var bx: float = dd.x * PPM
+			var hw := 0.45 * PPM
+			ci.draw_rect(Rect2(bx - hw - 5, y0 - 6, 2 * hw + 10, y1 - y0 + 6), Color(0.85, 0.82, 0.75))
+			ci.draw_rect(Rect2(bx - hw, y0, 2 * hw, y1 - y0), Color(0.06, 0.05, 0.06))
+			ci.draw_rect(Rect2(bx - hw + 4, y0 + 4, hw * 0.7, y1 - y0 - 4), Color(0.45, 0.3, 0.18))   # leaf ajar
+			ci.draw_circle(Vector2(bx - hw + 4 + hw * 0.6, y0 + (y1 - y0) * 0.55), 2.0, Color(0.85, 0.75, 0.3))
+			continue
+		var x := 0.0 if dd.side < 0 else w
+		ci.draw_rect(Rect2(x - T if dd.side < 0 else x, y0, T, y1 - y0), Color(0.04, 0.04, 0.05))
+		ci.draw_rect(Rect2(x - 4 if dd.side < 0 else x - 2, y0 - 6, 6, y1 - y0 + 6), Color(0.85, 0.82, 0.75))
+		var lx := x + (6.0 if dd.side < 0 else -0.62 * PPM)
 		ci.draw_rect(Rect2(lx, y0 + 3, 0.56 * PPM, y1 - y0 - 3), Color(0.5, 0.33, 0.2))
 		ci.draw_rect(Rect2(lx + 5, y0 + 10, 0.56 * PPM - 10, (y1 - y0) * 0.4), Color(0.44, 0.29, 0.17))
-		ci.draw_circle(Vector2(lx + (0.48 * PPM if sd < 0 else 0.08 * PPM), y0 + (y1 - y0) * 0.55), 2.5, Color(0.85, 0.75, 0.3))
+		ci.draw_circle(Vector2(lx + (0.48 * PPM if dd.side < 0 else 0.08 * PPM), y0 + (y1 - y0) * 0.55), 2.5, Color(0.85, 0.75, 0.3))
 	for f in d.get("f", []):   # background fixtures (and low seats) first
 		if _behind(f):
 			Decor.draw(ci, f)
@@ -332,25 +369,18 @@ func _draw_room(ci: CanvasItem, d: Dictionary, w: float, h: float) -> void:
 static func _behind(f: Array) -> bool:
 	return Decor.KINDS[f[0]][3] <= 0.0 or f[0] in ["sofa", "armchair", "treadmill"]
 
-## Every room's size and offset in the stacked house (metres).
+## Every room's size (metres) and its doors.
 static func house_report() -> Array:
 	var out := []
-	var x := 0.0
-	var y := 0.0
-	for i in Rooms.ORDER.size():
-		var n: String = Rooms.ORDER[i]
+	for n in Rooms.ROOMS:
 		var d: Dictionary = Rooms.ROOMS[n]
-		out.append([n, d.w, d.h, x, y])
-		if d.has("ramp"):
-			y += Rooms.STOREY
-		x += d.w + 0.3
+		out.append([n, d.w, d.h, Rooms.doors(n).map(func(dd): return "%s>%s" % ["LBR"[dd.side + 1], dd.to])])
 	return out
 
 ## QA: JSON of every room for qa/passable.py.
 static func dump() -> String:
 	var out := {"climb": CLIMB_MAX, "ppm": PPM, "t": T, "door_h": Rooms.DOOR_H * PPM, "rooms": []}
-	for i in Rooms.ORDER.size():
-		var n: String = Rooms.ORDER[i]
+	for n in Rooms.ROOMS:
 		var d: Dictionary = Rooms.ROOMS[n]
 		var rs := []
 		var w: float = d.w * PPM
@@ -359,16 +389,10 @@ static func dump() -> String:
 		rs.append([-T, -h - T, w + 2 * T, T, "ceiling"])
 		var doors := []
 		for s in [-1, 1]:
-			var dy := Rooms.door_y(i, s)
-			var x := -T if s < 0 else w
-			if is_nan(dy):
-				rs.append([x, -h, T, h, "wall"])
-				continue
-			var top := -(dy + Rooms.DOOR_H) * PPM
-			rs.append([x, -h, T, top + h, "wall"])
-			if dy > 0.0:
-				rs.append([x, -dy * PPM, T, dy * PPM, "wall"])
-			doors.append([s, (0.0 if s < 0 else w), -dy * PPM])
+			for r in wall_rects(n, s, w, h):
+				rs.append([r.position.x, r.position.y, r.size.x, r.size.y, "wall"])
+		for dd in Rooms.doors(n):
+			doors.append([dd.side, dd.x * PPM if dd.side == 0 else (0.0 if dd.side < 0 else w), -dd.y * PPM, dd.to, dd.k])
 		for s in d.get("s", []):
 			rs.append([s[0] * PPM, -s[1] * PPM, s[2] * PPM, s[3] * PPM, "slab"])
 		for f in d.get("f", []):

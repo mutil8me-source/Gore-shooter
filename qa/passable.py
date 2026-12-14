@@ -108,7 +108,7 @@ def main():
                 print('  %s: stair end not on a surface' % d['name']); fails += 1; continue
             E[i].add(j); E[j].add(i)
             walk += ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5
-        doors = [on(surf, x, y) for _, x, y in d['doors']]
+        doors = [on(surf, x, y) for _, x, y, _t, _k in d['doors']]
         if None in doors:
             print('  %s: door not on a surface' % d['name']); fails += 1; continue
         fwd, back = reach(E, doors[0]), reach(E, doors[0], True)
@@ -125,6 +125,28 @@ def main():
         if bad_doors or bad_foes:
             print('  doors/foes unreachable:', bad_doors, bad_foes)
         fails += status != 'ok'
+    # the house graph (round 7): every door leads somewhere and back, every room is reachable
+    # from the garage, and the graph branches (hubs with 3+ doors, loops = more than one route)
+    rooms = {d['name']: d for d in dump['rooms']}
+    links = 0
+    for d in dump['rooms']:
+        for i, (_, _x, _y, to, k) in enumerate(d['doors']):
+            back = rooms[to]['doors'][k] if to in rooms and 0 <= k < len(rooms[to]['doors']) else None
+            if back is None or back[3] != d['name'] or back[4] != i:
+                print('  %s door %d -> %s: no door back' % (d['name'], i, to)); fails += 1
+            links += 1
+    seen, q = {'Garage'}, deque(['Garage'])
+    while q:
+        for dd in rooms[q.popleft()]['doors']:
+            if dd[3] not in seen:
+                seen.add(dd[3]); q.append(dd[3])
+    hubs = sum(1 for d in dump['rooms'] if len(d['doors']) >= 3)
+    loops = links // 2 - len(rooms) + 1
+    dead = sum(1 for d in dump['rooms'] if len(d['doors']) == 1)
+    print('graph: %d rooms reachable of %d, %d door links, %d hubs (3+ doors), %d independent loops, %d side rooms (dead ends), back doors %d' % (
+        len(seen), len(rooms), links // 2, hubs, loops, dead, sum(1 for d in dump['rooms'] for dd in d['doors'] if dd[0] == 0)))
+    if len(seen) != len(rooms) or loops < 2 or hubs < 3:
+        print('  graph FAIL'); fails += 1
     print('rooms %d, floor area %.0f m2, walkable %.0f m, enemies %d, furniture %d' % (len(dump['rooms']), area, walk / 70, foes, furn))
     print('PASS: every surface reachable both ways from the doors, all rooms linked' if not fails else 'FAIL: %d rooms' % fails)
     sys.exit(1 if fails else 0)

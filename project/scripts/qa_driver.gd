@@ -1065,3 +1065,71 @@ func t_landing() -> bool:
 				settle = maxf(settle, absf(d))
 	detail = "landing hip drop %.1f px (%.0f%% of leg), still off %.2f px 0.9 s after touchdown" % [drop, 100.0 * drop / (0.49 * SkeletonDef.H), settle]
 	return landed and drop > 3.0 and settle < 0.5
+
+## Furniture perf (round 7): every room with wooden furniture, 1 s each (mean ms per frame),
+## then the attic with its furniture shot to pieces (4 s of fire, 3 s of settling debris).
+func _measure(s: float) -> Vector2:
+	var a := Vector2.ZERO
+	var k := 0
+	var end := Time.get_ticks_msec() + int(s * 1000.0)
+	while Time.get_ticks_msec() < end:
+		await get_tree().process_frame
+		a += Vector2(Performance.get_monitor(Performance.TIME_PROCESS), Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS))
+		k += 1
+	return a * 1000.0 / maxf(k, 1)
+
+func t_woodperf() -> bool:
+	var tour := Vector2.ZERO
+	var rooms := 0
+	var woods := 0
+	for n in Rooms.ROOMS:
+		if Rooms.ROOMS[n].get("wd", []).is_empty():
+			continue
+		Game.level.load_room(n)
+		await _place(Game.level.player_spawn)
+		woods += Game.level._woods.size()
+		tour += await _measure(1.0)
+		rooms += 1
+	tour /= maxf(rooms, 1)
+	Game.level.load_room("Attic")
+	await _place(Vector2(4.0 * Player.PPM, -10))
+	inp = {"fire": true, "aim": Vector2(1, 0.12).normalized()}
+	var shoot := await _measure(4.0)
+	inp = {"aim": Vector2.RIGHT}
+	var settle := await _measure(3.0)
+	detail = "tour %d rooms, %d furniture: proc %.3f phys %.3f ms | attic shot up: proc %.3f phys %.3f | debris settling: proc %.3f phys %.3f | wood bodies %d" % [
+		rooms, woods, tour.x, tour.y, shoot.x, shoot.y, settle.x, settle.y, Wood._pieces.size()]
+	return rooms > 0
+
+## Round 7 doors: a back door (stick up) into a side room and back out through its side door,
+## then the lobby balcony's upper door up to the first floor.
+func t_doors() -> bool:
+	Game.level.load_room("Lobby")
+	await _place(Vector2(3.4 * Player.PPM, -10))
+	inp = {"up": true}
+	var t := 0.0
+	while Game.level.room == "Lobby" and t < 3.0:
+		await wait(0.1)
+		t += 0.1
+	inp = {}
+	await wait(0.4)
+	var side_room := Game.level.room
+	inp = {"move": -1.0}
+	t = 0.0
+	while Game.level.room == side_room and t < 6.0:
+		await wait(0.1)
+		t += 0.1
+	inp = {}
+	await wait(0.5)
+	var back := Game.level.room
+	var bx := pl.global_position.x / Player.PPM
+	await _place(Vector2(13.0 * Player.PPM, -3.3 * Player.PPM - 10))
+	inp = {"move": 1.0}
+	t = 0.0
+	while Game.level.room == "Lobby" and t < 4.0:
+		await wait(0.1)
+		t += 0.1
+	inp = {}
+	await wait(0.4)
+	detail = "back door -> %s, its side door -> %s at x=%.1f m (the back door), balcony door -> %s; house: %d links" % [side_room, back, bx, Game.level.room, Rooms.LINKS.size()]
+	return side_room == "Music room" and back == "Lobby" and absf(bx - 3.4) < 0.5 and Game.level.room == "Landing"

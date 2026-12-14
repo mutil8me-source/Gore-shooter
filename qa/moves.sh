@@ -13,6 +13,7 @@ t headdecor --lab=one
 t throwcorpse --lab=one
 t ropes --lab=one
 t footslip
+t doors
 t landing
 t corpserest --lab=one
 for l in helmet pierce; do
