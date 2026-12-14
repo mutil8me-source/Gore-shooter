@@ -44,6 +44,7 @@ godot --headless --export-release "Web" ../web/index.html
   - **Navigation.** Inside a room: platforms, stair flights, ledges and drops. Across rooms: a man hunting you follows through the door you took, arriving by the same door after the time it would take him to run there.
   - **Fairness.** Aim lags a moving target, shots scatter, rifles fire in short bursts, and a man won't fire through a mate.
 - **Player health.** Hits land on the rig's segments (head ×2, limbs less) and leave layered wounds: cloth, skin, muscle and core for bullets and cuts, bruises for blows. You also get blood and knock-back. A HUD bar and red vignette show damage. Health recovers after 5 s out of combat. At 0 you collapse and respawn at the door you entered the room by; the room's men reset and the dead stay dead.
+- **Performance** (native headless, QA `aiperf`: Lobby, 6 men, 4 fighting, 10 s, 3 runs). Same placement with the old walk-up men (`?legacyai`): physics 1.54–1.69 ms and process 0.37–0.47 ms per frame. With the AI: physics 2.60–2.93 ms and process 0.30–0.57 ms. The brains themselves cost about 6 µs; the extra physics time is the fighting itself (blows, blood, knock-back). Dangling objects (QA `dangles` tour): 39 → 8, process 0.47 → 0.35 ms and physics 1.93 → 1.77 ms.
 - **Not done (approximations).** Enemies don't hang or swing from bars and chains, don't carry corpses or throw props, and don't roll. Flips are a showy chase move. Cover uses fixtures and furniture boxes only.
 
 ## Round 7 systems
