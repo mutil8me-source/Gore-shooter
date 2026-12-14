@@ -26,8 +26,53 @@ godot --headless --export-release "Web" ../web/index.html
 - **GRAB** (hold): picks up the nearest loose thing, grabs a ledge in front (climbs up) or a ceiling / beam / hanging lamp above (hangs on a hinge: swing with the stick or your momentum, aim and fire one-handed). Let go = drop / let go. **Drag** the GRAB finger and let go = throw it the opposite way (slingshot; longer drag = harder). JUMP while hanging = somersault off. You can flip into a grab.
 - Every finger is tracked by its own touch index. Mouse events that browsers synthesise after touches are ignored.
 - Top right: RESTART, FULLSCREEN. Top left: always-on readout `fps  frame-ms  kills` and the room name.
-- **Doors**: walk into the door at either end of a room; the screen fades and the next room loads.
+- **Doors** (round 7): side doors at floor level and at gallery / balcony height (3.3 m) at either end of a room: walk into one. **Back doors** in the back wall: stand in front and push the stick **up** (or E) for 0.2 s. The screen fades and the linked room loads.
+- **Weapons** (round 7): **< NAME ammo >** arrows at the top centre switch weapons (keyboard Q / Tab). FIRE fires the gun (rifle full-auto, handgun and shotgun one shot per press), swings a melee weapon, or draws the bow: **drag the FIRE finger** to aim opposite the drag (like a GRAB throw; longer drag = fuller draw) and let go to shoot; a FIRE hold without a drag draws to full in 0.6 s at the stick aim. Reloads are automatic when the magazine is empty.
+- **CROUCH** (round 7): a toggle button between the stick zone and the button cluster (keyboard C). It is a layer on every ground move: walking (slower, no running), firing, punching, kicking, carrying. Behind furniture it hides you, and enemies stop advancing when you are hidden.
 - Keyboard/mouse: A/D walk, Shift run, W/Space jump, G grab (hold), F punch, V kick, mouse aims, left click or J fires, R restarts.
+
+## Round 7 systems
+- **Knock-outs**: punches, kicks and hammer blows add to a daze total: head x2.0, chest x0.6, belly or pelvis x0.8, limbs x0.3, per 75 kg m/s (decays 0.06/s). One blow over 70 kg m/s also knocks a man down. A knocked-out man goes limp but stays alive (a ragdoll you can carry) for 7 to 12 s. He then comes round and gets up over 1.8 s: his limbs blend from where they lie to a crouch, and then he stands. Blunt damage is 0.35 health per kg m/s, so a punch does about 6, which means 2 to 4 head punches knock a man out rather than kill him.
+- **Injury reactions**: these are hand grips (arm IK to a point on the body) and trunk layers on top of the walk.
+  - Shot in the neck: both hands go to the throat for 2.5 to 4 s.
+  - Punched in the head: forearms come up in front of the face (and a raised hand can take the next punch).
+  - Kicked or hit low: he doubles over with his hands on his groin.
+  - Other wounds: he clutches the wound, with the other hand for an arm wound.
+  - While guarding he walks at 35% speed.
+  - A broken thigh or shin drops him onto a knee for 1.5 to 2.5 s instead of killing him. He only collapses from a spine, brain or pelvis hit, or at 0 health.
+  - The step back now scales with the momentum of the hit, and the stagger lasts up to 2x longer.
+- **Impact**: `Bullet.IMPACT_GAIN = 3` (it was 1, real). This is deliberate: real 5.56 momentum is invisible at this scale. The death shove is 1.1 m/s.
+- **Weapons** (`weapons.gd` table, `armory.gd`, projectiles in `bullet.gd`):
+
+  | Weapon | Load | Velocity / speed | Energy | Fire | Magazine / reload |
+  |---|---|---|---|---|---|
+  | Rifle 5.56 | 4 g | 910 m/s | 1656 J | 600 rpm auto | 30 / 2.2 s |
+  | Handgun 9 mm | 8 g | 360 m/s | 518 J | semi, 0.12 s | 15 / 1.5 s |
+  | Shotgun 12 ga 00 buck | 9 x 3.5 g pellets | 400 m/s | 2520 J | pump, 0.8 s | 6 shells, 0.55 s each, firing interrupts |
+  | Bow | 26 g arrow | 80 m/s x draw (min 25%) | 83 J at full draw | released by the FIRE drag | none |
+
+  - Spread: 0.012, 0.02, 0.035 and 0.004 rad.
+  - Recoil: the momentum n m v, x1.4 for powder gas, pushes the shooter. The muzzle climbs 0.05, 0.14 and 0.3 rad per shot and recovers at 8/s, and the next round leaves along the climbed barrel.
+  - Tissue parameters per projectile: stop speed (m/s), drag length factor, cut channel, and a hemorrhage factor (the arrow is 14).
+  - Arrows fly under real gravity and stick in bodies (they move with the limb), walls and furniture, up to 12 at a time.
+  - Melee weapons:
+
+    | Weapon | Effective mass | Tip speed | Energy | Reach | Strike |
+    |---|---|---|---|---|---|
+    | Knife | 1.5 kg | 8 m/s | 48 J | 0.17 H | thrust |
+    | Sword | 2.5 kg | 14 m/s | 245 J | 0.62 H | cut |
+    | Axe | 3 kg | 13 m/s | 253 J | 0.5 H | chop |
+    | Hammer | 2 kg | 14 m/s | 196 J | 0.34 H | blunt (daze or KO, bone breaks) |
+
+  - Swing: a procedural hand target with a wind-up behind the head, a strike down through the aim and a recovery, with a trunk coil.
+  - Contacts: rays from hilt to tip and from the last tip to the tip during the strike. Each man is hit once per swing.
+  - Edges cut a wound channel. Over `Enemy.CHOP_J` (hand 60 J, forearm 140, neck 200, upper arm 220, shin 230, thigh 450) the limb or head comes off. The axe and the hammer break wood.
+- **Crouch**: the `Pose.crouch` layer flexes the hips and knees and leans the trunk, the feet stay grounded, and the capsule shrinks by 0.28 H. Exposure is 5 rays (head, chest, hips, shins) from the nearest enemy's eyes through walls and furniture, every 0.25 s.
+- **Jump**: standing-jump legs follow the flight phase. They push off (extended, toes pointed), draw the knees up over the apex and reach down for the floor, with a trunk drive and lean. In a flip the body opens for ~50 ms, then tucks and spins faster in the tuck (70% speed open, 100% tucked).
+- **Stairs**: the floor slope from `get_floor_normal()` feeds `Pose.slope`. The trunk leans into the climb, the leading knee lifts and the soles are grounded on the slope line. Measured over the main stairs: mean sole gap 0.8 px, worst 5.9 px.
+- **Ledge climb**: the hands hold the edge. The feet scramble up the wall face in alternating steps (leg IK, `Pose.foot_to`), then the near foot steps up onto the ledge while the body mantles over.
+- **House**: 35 rooms and 39 links. Side doors are at floor or gallery height and there are 13 back doors. The house has 9 hubs, 5 loops, 3 dead ends, and stair halls at 4 levels. The furniture was cut from 66 to 27 pieces. More things hang from the ceilings (`dangle.gd` Verlet chains): bulbs, chains, meat hooks, lanterns, pots, plants, bags, rings, clothes, chimes, mobiles and wires. They swing when you or enemies brush them or a projectile crosses them, and sleep when still.
+- **Perf** (native headless): average of 3 `--qa=perf` runs. Physics went from 3.67 ms to 3.43 ms per frame, and process went from 0.33 ms to 0.38 ms. The `woodperf` tour went from 1.39 to 1.30 ms of physics. A room shot to pieces went from 2.28 to 1.21 ms (-47%), and settling debris went from 1.93 to 0.59 ms (-70%).
 
 ## URL debug flags
 `?autotest` (bot), `?status` (stats and input events in the console), `?indoor`, `?zoom=2`,
@@ -36,11 +81,11 @@ godot --headless --export-release "Web" ../web/index.html
 `?room=Kitchen` (start room, any name from the room list), `?at=x,y` (start position), `?noenemies`, `?qa=<scenario>` (scripted move tests, see Tests; add `&hold` to keep running), `?bench=N` (N extra idle enemies), `?dumplevel`.
 
 ## Physics numbers
-- **Bullet**: 5.56x45 mm NATO M855, 4.0 g at 910 m/s (M4 carbine), E = 1656 J, 63,700 px/s at 70 px/m. Momentum the bullet loses inside a body, m x (v_in - v_out), is applied to that body (`IMPACT_GAIN = 1`, i.e. real). Wood lets it through (see Armour, furniture). Player recoil is the real 0.045 m/s.
+- **Bullet**: 5.56x45 mm NATO M855, 4.0 g at 910 m/s (M4 carbine), E = 1656 J, 63,700 px/s at 70 px/m. Momentum the bullet loses inside a body, m x (v_in - v_out), is applied to that body (x `IMPACT_GAIN`, 3 since round 7, see Round 7 systems). Wood lets it through (see Armour, furniture). Player recoil is the real 0.045 m/s.
 - **Body**: 80.7 kg (mean adult body mass, North America; Walpole et al. 2012, BMC Public Health 12:439), split with de Leva (1996) segment fractions: head 5.60 kg, upper trunk 12.88, middle trunk 13.18, lower trunk 9.01, upper arm 2.19, forearm 1.31, hand 0.49, thigh 11.43, shank 3.49, foot 1.11 kg (sum 80.7). Each rigid body's origin is its centroid (centre of mass).
 - **Tissue**: velocity decays as exp(-path / 0.45 m) in soft tissue, exp(-path / 1.2 m) in lung. Bone absorbs a fixed energy (skull 120 J, ribs 50, spine 120-150, pelvis 200, femur 300, tibia 220, humerus 180, forearm 120, hand 50, foot 60) and deflects the bullet up to +-0.6 x absorbed/energy rad; below 120 m/s the bullet lodges.
 - **Third axis**: each bullet path gets a random lateral position, and each bone/organ has a lateral band (spine ~12% of chest shots, heart left of centre, lungs either side, long bones the middle third of a limb).
-- **Living hit reaction (real momentum as the base, amplified for readability, deliberately)**: a 4 g bullet at 910 m/s carries 3.6 kg m/s; on an 80.7 kg man that is 0.045 m/s and about 1 rad/s on the chest, which you would not see. The hit segment is kicked by the real angular impulse r x J, multiplied by 4 on the trunk and head (startle reflex), with at least 3.5 rad/s and at most 9 rad/s; a trunk or head hit always recoils away from the shot, limbs turn the real way. On top: the trunk and head are thrown back (2.4 rad/s), the enemy takes a reflexive step back (1.5 m/s, decaying) and staggers (slowed, no aiming) for 0.55 s. Blunt blows (thrown things, punches, kicks) use the same reaction scaled from their real momentum (x0.05, since a blow carries ~1000x a bullet's momentum); over 150 J they bruise / wound, over 185 J they can break a limb bone, over 70 kg m/s they knock the enemy down. On death a 0.7 m/s shove on the upper body so the corpse falls back a bit. Damage = 0.03 x joules deposited x body-region multiplier.
+- **Living hit reaction (real momentum as the base, amplified for readability, deliberately)**: a 4 g bullet at 910 m/s carries 3.6 kg m/s; on an 80.7 kg man that is 0.045 m/s and about 1 rad/s on the chest, which you would not see. The hit segment is kicked by the real angular impulse r x J, multiplied by 4 on the trunk and head (startle reflex), with at least 3.5 rad/s and at most 9 rad/s; a trunk or head hit always recoils away from the shot, limbs turn the real way. On top: the trunk and head are thrown back (2.4 rad/s), the enemy takes a reflexive step back (1.5 m/s, decaying) and staggers (slowed, no aiming) for 0.55 s. Blunt blows (thrown things, punches, kicks) use the same reaction scaled from their real momentum (x0.05, since a blow carries ~1000x a bullet's momentum); over 150 J they bruise / wound, over 185 J they can break a limb bone, over 70 kg m/s they knock the enemy down (knocked out since round 7). On death a 1.1 m/s shove on the upper body so the corpse falls back a bit. Damage = 0.03 x joules deposited x body-region multiplier.
 - **Corpses only move from real forces** (round 4b). Root cause of the "invisible force": `Enemy._enforce_limits` (the hand-made joint-limit controller, round 3) kept running on a dead ragdoll. Resting against a floor or furniture, a joint beyond its limit made it push the child bone back every physics step; the contact pushed back, and the net result was a perpetual-motion ratchet (the spin impulses weren't momentum-neutral, and the position projection teleported bones). Measured natively: 0.6-139 px of drift in 10 s, up to 540 px/s, and bodies never slept. Fix: the limit controller now only runs while the enemy is alive, held / carried, still falling (first 2.5 s) or moving faster than 250 px/s; a settled corpse is left to gravity, contacts and the pin joints, so it comes to rest and sleeps. The controller itself is momentum-neutral now (net linear impulse removed, deadband, centre of mass kept on projection). Test `corpserest`: one corpse shot in the open and one lying against a table drift < 6 px over 10 s and sleep.
 - **Head features belong to the head** (round 5). Root cause: hair, eye and mouth were drawn from fixed offsets *over* the head silhouette, not *inside* it. When the head was cut off, the neck stump kept the face; when the skull was cut or gibbed, the whole face was still drawn on every piece. Fix: `BodyDraw.head_features(shape)` clips the hair to the piece's shape and keeps the eye / mouth only if they lie inside it (the helmet likewise, `Armor.draw_on_head`), so the features exist only on the piece that really holds them and move with that RigidBody2D. Test `headdecor`: a severed head keeps hair + eye + mouth, drift 0.00 px while flying, the stump is bare, a skull cut in 3 puts the eye and mouth on exactly one piece each.
 - **Thrown corpses fly as one tumbling body** (round 5). Root cause: `Grab._arm` put the ENEMY layer on every thrown bone so a thrown body hurts living enemies, but all bones of a ragdoll are on that layer, so the bones collided with *their own* mates (hand vs thigh, ...) and, with a random spin per bone, the body shoved itself apart mid-air (measured: |w| up to 347 rad/s, per-frame dv up to 2276 px/s, hips speed swinging 666 -> -14 -> 328 -> -969). Fix: collision exceptions between the thrown bones, only bones >= 4 kg are armed, and one rigid tumble about the centre of mass (spin follows the throw direction) is added to the mass-shared throw velocity. Test `throwcorpse` (full 81 kg corpse and an upper body without legs, 66 kg): centre of mass within 17 px/s of the ballistic arc while airborne, no reversal, air |w| < 12 rad/s, air dv < 60 px/s (touchdown frames excluded), lands and rests; the landing itself only has to stay below an explosion bound (|w| < 400 rad/s, dv < 1500 px/s: single-frame limb whips of 100-230 rad/s still happen on touchdown); the lighter body leaves faster. Pictures: `qa/round5/` (`qa/round5_shots.sh`).
@@ -113,6 +158,17 @@ One house of 35 rooms on five floors (basement, ground, first, second, attic) li
 - `qa/check.sh`: compile check.
 - `node qa/webtest.mjs '?status&controls' out.png`: tap-fire, FIRE keeps the aim, JUMP, double-tap run, the running leap, GRAB, PUNCH and KICK dead zones with the stick held (exits 1 on failure).
 - `SHOTS=1000,2000 node qa/webtest.mjs '?lab=brain&zoom=5&slowmo=0.2' out.png`: screenshot series (`SYNC=regex` counts from a log line). Round 2 pictures are in `qa/round2/`, round 3 in `qa/round3/` (`qa/round3_shots.sh`).
+- `qa/moves.sh` round 7 additions:
+  - `doors`: the back door, the side door at gallery height, the balcony.
+  - `ko`: punches to the head lead to a face guard, then a KO with the man alive, then he wakes and stands.
+  - `weapons`: rounds per second, pellet count, energy = ½mv², reloads.
+  - `bow`: a full draw gives 80 m/s and the flight is within 1 px of the analytic parabola; the arrow sticks.
+  - `blades`: each melee weapon lands; an axe chop severs a forearm and the neck.
+  - `crouch`: hip drop with the feet grounded, crouch-walk, fire and punch while crouched, exposure behind crates.
+  - `stairs`: the soles follow the treads.
+  - `woodperf`: furniture perf.
+
+  `python3 qa/passable.py` also checks the room graph. Pictures are made by `qa/round7_shots.sh` into `qa/round7/*-montage.jpg`.
 - `qa/moves.sh`: also round 4: `rooms` (door walk, carry a body through a door, room persistence, object count), `carrystable` (fireman's carry while standing, walking, running and turning: head behind, feet in front, no part turns more than half a revolution, pelvis on the shoulder), `carrydoor`, `throwhit` / `throwbody` (a thrown crate / body hurts a living enemy), `flinch` (a bullet makes a living enemy flinch, step back and stagger), `spray` (arterial jets stop 2-3 s after death), `punch`, `kick` (enemy hurt, chair broken), `meleebuttons` (dead zones + multi-touch), `hangkick`, `runmelee` (running kick keeps the support leg running, running punch, flying kick and punch, landing), `enemyblock`, `corpserest`. Round 4b pictures: `qa/round4b/` (`qa/round4b_shots.sh`). Pictures: `qa/round4_shots.sh` -> `qa/round4/`. Round-3 suite, native and headless. Flip to upright, hold = keep flipping, landing mid-flip rolls, ledge climb, hang + swing + one-handed fire, flip into a grab and out of it, two-handed carry + throw that breaks furniture, shooting furniture, the GRAB button dead zone + multi-touch, corpse fireman's carry (weak throw) + one-handed helmet, helmet stop/knock-off and pierce labs, and `qa/passable.py` (no impassable obstacles: every walkable surface reachable from the spawn and back).
 
 ## Hosting on GitHub Pages (built in CI)
