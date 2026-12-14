@@ -49,6 +49,41 @@ func setup(hang: Array, h: float) -> void:
 			_o.append(q)
 		_box.append(Rect2(top - Vector2(n * SEG, 0), Vector2(2 * n * SEG, n * SEG + 30)))
 
+## Round 8: the player hangs on a chain / rope / ring / bag. The cable from the ceiling to the
+## grip is taut (a straight line to the hand); below the hand it hangs on as usual.
+var held_c := -1
+var held_k := 0
+var held_at := Vector2.ZERO
+
+## Nearest chain point (not right at the ceiling) within r px of p: Vector2i(chain, point) or (-1, -1).
+func grip_near(p: Vector2, r: float) -> Vector2i:
+	var best := Vector2i(-1, -1)
+	var bd := r * r
+	for c in _len.size():
+		if not _box[c].grow(r).has_point(p):
+			continue
+		for k in range(2, _len[c]):
+			var d := _p[_start[c] + k].distance_squared_to(p)
+			if d < bd:
+				bd = d
+				best = Vector2i(c, k)
+	return best
+
+func top(c: int) -> Vector2:
+	return _p[_start[c]]
+
+func point(c: int, k: int) -> Vector2:
+	return _p[_start[c] + k]
+
+func hold(c: int, k: int, at: Vector2) -> void:
+	held_c = c
+	held_k = k
+	held_at = at
+	_rest[c] = 0
+
+func release() -> void:
+	held_c = -1
+
 ## Number of chains (QA).
 func count() -> int:
 	return _len.size()
@@ -138,6 +173,13 @@ func _physics_process(delta: float) -> void:
 				else:
 					_p[i] += corr * 0.5
 					_p[i + 1] -= corr * 0.5
+		if c == held_c:   # taut from the ceiling to the hand (keeps its swing velocity for the let-go)
+			for k in range(1, held_k + 1):
+				var i := b + k
+				var q := _p[b].lerp(held_at, float(k) / held_k)
+				_o[i] = _p[i] if k > 1 else q
+				_p[i] = q
+			_rest[c] = 0
 		var shift := 0.0
 		for k in range(1, n):
 			var i := b + k

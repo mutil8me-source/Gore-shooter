@@ -82,6 +82,9 @@ var _swing: RigidBody2D
 var _hang_pin: PinJoint2D
 var _hang_anchor: StaticBody2D
 var hang_point := Vector2.ZERO
+var _pivot := Vector2.ZERO               # round 8: swing pivot; _rope px of chain to the hand
+var _rope := 0.0
+var _chain := Vector2i(-1, -1)
 
 var rig := PlayerRig.new()
 var cam := Camera2D.new()
@@ -436,6 +439,13 @@ func _climb_step(delta: float) -> void:
 ## Ceiling / beam / light fixture above the hand -> HANG on a hinge.
 func _try_hang() -> bool:
 	var reach := global_position + Vector2(0, -1.18 * H)
+	var d: Dangle = Game.level.dangle
+	if d:   # round 8: a hanging chain / rope / ring in reach: swing on it about its ceiling mount
+		var g := d.grip_near(reach + Vector2(facing * 0.05 * H, 0.08 * H), 0.3 * H)
+		if g.x >= 0:
+			_chain = g
+			_start_hang(d.top(g.x), null, d.point(g.x, g.y).distance_to(d.top(g.x)))
+			return true
 	var point := Vector2.INF
 	var anchor: StaticBody2D = null
 	for p in Game.level.hang_points:
@@ -455,7 +465,13 @@ func _try_hang() -> bool:
 func _q_hit() -> Dictionary:
 	return get_world_2d().direct_space_state.intersect_ray(_q)
 
-func _start_hang(point: Vector2, anchor: StaticBody2D) -> void:
+## point = the pivot (the gripped bar / hook, or a chain's ceiling mount); rope = px of taut
+## chain between the pivot and the hand (0 for a bar).
+func _start_hang(point: Vector2, anchor: StaticBody2D, rope := 0.0) -> void:
+	_pivot = point
+	_rope = rope
+	if rope <= 0.0:
+		_chain = Vector2i(-1, -1)
 	hang_point = point
 	_swing = RigidBody2D.new()
 	_swing.mass = SkeletonDef.BODY_MASS
@@ -473,7 +489,11 @@ func _start_hang(point: Vector2, anchor: StaticBody2D) -> void:
 	_swing.add_to_group("persist")
 	Game.fx_root.add_child(_swing)
 	var rot := wrapf(spin * spin_dir, -PI, PI) if state == FLIP else 0.0
-	_swing.global_transform = Transform2D(rot, point + Vector2(0, arm).rotated(rot))
+	if rope > 0.0:   # hanging along the chain as it is now
+		var gp: Vector2 = Game.level.dangle.point(_chain.x, _chain.y)
+		rot = Pose.rot_down(gp - point)
+		hang_point = gp
+	_swing.global_transform = Transform2D(rot, point + Vector2(0, rope + arm).rotated(rot))
 	_swing.linear_velocity = velocity
 	_swing.angular_velocity = spin_w * spin_dir if state == FLIP else 0.0
 	if anchor == null:
@@ -501,6 +521,15 @@ func _hang_step(delta: float, released: bool) -> void:
 		_set_state(GROUND)
 		return
 	_swing.apply_central_force(Vector2(_move * HANG_PUMP, 0.0))   # pumping the swing
+	if _rope > 0.0:   # the hand rides the end of the taut chain; a chain does not stretch (the soft pin would)
+		var r := _swing.global_position - _pivot
+		var u := r.normalized()
+		var lv := _swing.linear_velocity
+		PhysicsServer2D.body_set_state(_swing.get_rid(), PhysicsServer2D.BODY_STATE_TRANSFORM, Transform2D(_swing.rotation, _pivot + u * (_rope + 0.63 * H)))
+		PhysicsServer2D.body_set_state(_swing.get_rid(), PhysicsServer2D.BODY_STATE_LINEAR_VELOCITY, lv - u * minf(lv.dot(u), 0.0) - u * maxf(lv.dot(u), 0.0))
+		hang_point = _pivot + Vector2(0.0, _rope).rotated(_swing.rotation)
+		if Game.level.dangle:
+			Game.level.dangle.hold(_chain.x, _chain.y, hang_point)
 	global_position = _swing.global_position - Vector2(0, HIP_Y)
 	velocity = _swing.linear_velocity
 	spin = _swing.rotation * facing
@@ -512,6 +541,9 @@ func _hang_step(delta: float, released: bool) -> void:
 
 func _end_hang(flip: bool) -> void:
 	var w := _swing.angular_velocity * facing
+	if _rope > 0.0 and Game.level.dangle:
+		Game.level.dangle.release()
+	_rope = 0.0
 	velocity = _swing.linear_velocity
 	if flip:
 		velocity.y = minf(velocity.y, 0.0) - JUMP_V * 0.5

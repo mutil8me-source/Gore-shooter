@@ -1379,7 +1379,7 @@ func t_dangles() -> bool:
 		inp = {}
 	v *= 1000.0 / k
 	detail = "house dangling objects %d over %d rooms, tour proc %.3f phys %.3f ms" % [total, Rooms.ROOMS.size(), v.x, v.y]
-	return true
+	return total <= 8   # round 8: 20% of the 39 before
 
 ## Intestine ropes sleep once they are still (no verlet / rect scans) and wake when needed:
 ## the body they hang from moves, or the anchor is removed (then the rope falls).
@@ -1575,3 +1575,33 @@ func t_doors() -> bool:
 	await wait(0.4)
 	detail = "back door -> %s, its side door -> %s at x=%.1f m (the back door), balcony door -> %s; house: %d links" % [side_room, back, bx, Game.level.room, Rooms.LINKS.size()]
 	return side_room == "Music room" and back == "Lobby" and absf(bx - 3.4) < 0.5 and Game.level.room == "Landing"
+
+## Round 8: jump, catch the garage chain and swing on it about its ceiling mount; the chain
+## stays taut to the hand, the swing is a pendulum of chain + arm, letting go flings the
+## player off and the chain swings on.
+func t_chaingrab() -> bool:
+	await _go("Garage", "spawn")
+	var d: Dangle = Game.level.dangle
+	await _place(Vector2(d.top(0).x - 6.0, -10))
+	inp = {"jump": true, "grab": true, "aim": Vector2.RIGHT}
+	await wait(0.3)
+	var on_chain := pl.state == Player.HANG and pl._rope > 0.0
+	var err := 0.0
+	var rope_err := 0.0
+	var ang := 0.0
+	for i in 8:   # pump
+		inp = {"grab": true, "move": 1.0 if i % 2 == 0 else -1.0, "aim": Vector2(1, 0.3)}
+		var end := Time.get_ticks_msec() + 600
+		while Time.get_ticks_msec() < end and pl.state == Player.HANG:
+			await get_tree().physics_frame
+			err = maxf(err, d.point(0, pl._chain.y).distance_to(pl.hang_point))
+			rope_err = maxf(rope_err, absf(pl._swing.global_position.distance_to(pl._pivot) - pl._rope - 0.63 * Player.H))
+			ang = maxf(ang, absf(pl._swing.rotation))
+	var hung := pl.state == Player.HANG
+	var rope := pl._rope
+	inp = {}
+	await wait(0.1)
+	var awake := d.awake() > 0 and d.held_c < 0
+	await wait(1.4)
+	detail = "caught chain=%s (rope %.0f px) still hanging=%s swing %.2f rad, chain-to-hand %.1f px, pendulum length err %.1f px, released: chain swinging=%s player %s" % [on_chain, rope, hung, ang, err, rope_err, awake, Player.STATE_NAMES[pl.state]]
+	return on_chain and hung and ang > 0.35 and err < 4.0 and rope_err < 2.0 and awake and pl.state == Player.GROUND
