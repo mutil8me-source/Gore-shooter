@@ -26,6 +26,9 @@ const POLY := {
 	"foot": [Vector2(-0.024, -0.016), Vector2(-0.036, 0.012), Vector2(-0.032, 0.039), Vector2(0.10, 0.039),
 		Vector2(0.117, 0.033), Vector2(0.11, 0.024), Vector2(0.06, 0.012), Vector2(0.026, -0.008),
 		Vector2(0.006, -0.02)],
+	# round 8: a closed fist (wrist at the origin, knuckles along +y); the grip passes through FIST_C
+	"fist": [Vector2(0.016, 0.0), Vector2(0.021, 0.018), Vector2(0.024, 0.04), Vector2(0.019, 0.058), Vector2(0.004, 0.066),
+		Vector2(-0.012, 0.062), Vector2(-0.019, 0.046), Vector2(-0.019, 0.02), Vector2(-0.013, 0.0)],
 	# detail shapes
 	"hair": [Vector2(0.062, -0.122), Vector2(0.05, -0.14), Vector2(0.026, -0.156), Vector2(-0.012, -0.157),
 		Vector2(-0.043, -0.143), Vector2(-0.055, -0.115), Vector2(-0.052, -0.088), Vector2(-0.035, -0.1),
@@ -42,7 +45,8 @@ const PROFILE := {
 }
 
 const CLOTH_SLOT := {"chest": "shirt", "abdomen": "shirt", "upperarm": "shirt", "forearm": "shirt",
-	"pelvis": "pants", "thigh": "pants", "shin": "pants", "foot": "boots", "hand": "gloves"}
+	"pelvis": "pants", "thigh": "pants", "shin": "pants", "foot": "boots", "hand": "gloves", "fist": "gloves"}
+const FIST_C := 0.036 * H   # fist centre (the grip axis) along the hand from the wrist
 
 const SKIN_COLOR := Color(0.78, 0.6, 0.5)
 const MUSCLE := Color(0.55, 0.06, 0.07)
@@ -175,6 +179,7 @@ static func _cloth_detail(ci: CanvasItem, kind: String, d: Color) -> void:
 	match kind:
 		"chest": ci.draw_line(Vector2(0.03, -0.15) * H, Vector2(0.06, -0.06) * H, d, 1.0)
 		"abdomen": ci.draw_line(Vector2(-0.044, -0.004) * H, Vector2(0.052, -0.004) * H, d.darkened(0.3), 2.0)
+		"fist": ci.draw_line(Vector2(0.02, 0.03) * H, Vector2(0.006, 0.056) * H, d, 1.2)   # curled fingers
 		"foot": ci.draw_line(Vector2(-0.034, 0.036) * H, Vector2(0.11, 0.036) * H, Color(0.02, 0.02, 0.02), 2.0)
 		"thigh", "shin": ci.draw_line(Vector2(0.0, 0.1 * H), Vector2(0.0, _len(kind) * 0.9), d, 0.8)
 

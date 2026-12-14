@@ -87,6 +87,7 @@ var rig := PlayerRig.new()
 var cam := Camera2D.new()
 var grab: Grab
 var arms: Armory
+var grip_err := Vector2.ZERO   # QA: px near-fist IK shortfall (the weapon follows the fist), far fist to its grip
 ## Round 7 crouch / cover: a toggle (CROUCH button, C), blended in with crouch_w (a layer on
 ## every ground animation: walk, run is off, fire, punch, kick, carry, landings); the body
 ## capsule shrinks. exposure = share of 5 body points (head, chest, hips, knees) the nearest
@@ -576,9 +577,14 @@ func _update_rig(delta: float) -> void:
 	var stock := Vector2(0.0, -0.012 * H) - aim_r * recoil * 0.03 * H
 	p.ik = true
 	p.hand_abs = false
-	var held := arms.hold(stock, aim_r, down)   # hands + weapon line for the current weapon
-	p.hand_r = held[0]
-	p.hand_l = held[1]
+	var held := arms.hold(stock, aim_r, down)   # weapon line + fists on its grips (round 8)
+	var hw: Array = held["w"]
+	p.hand_r = hw[0]
+	p.hand_l = hw[1] if hw[1] != null else stock + Vector2(0.07 * H, 0.11 * H)   # one-handed: the free hand guards the chest
+	p.hand_rot[0] = held["r"][0]
+	p.hand_rot[1] = held["r"][1]
+	rig.fist_r = true
+	rig.fist_l = hw[1] != null
 	p.aim = aim_r
 	p.airborne = not is_on_floor() and air_t > 0.08 and state <= LAND_STOP
 	p.air_t = clampf(air_t * 3.0, 0.0, 1.0)
@@ -593,6 +599,12 @@ func _update_rig(delta: float) -> void:
 	p.head = aim_r.y * 0.35
 	p.walk_angles(phase, amp)
 	p.lift_w = 0.0
+	if grab.mode != Grab.NONE:   # carrying: open hands round the load
+		p.hand_rot[1] = NAN
+		rig.fist_l = false
+		if grab.mode != Grab.ONE:
+			p.hand_rot[0] = NAN
+			rig.fist_r = false
 	match grab.mode:   # hands for what is carried
 		Grab.ONE:
 			p.hand_l = Vector2(0.1 * H, 0.3 * H)
@@ -638,7 +650,10 @@ func _update_rig(delta: float) -> void:
 			p.clip_rel(MocapData.CLIMB, u, false, 1.0, 0.0, true)
 			p.lift = HIP_Y
 			p.lift_w = 1.0
+			p.hand_rot[0] = NAN
+			p.hand_rot[1] = NAN
 			if u < 0.7:   # both hands on the edge
+				rig.fist_l = true
 				p.hand_abs = true
 				p.hand_r = _rig_point(_ledge_edge + Vector2(-facing * 3.0, -2.0))
 				p.hand_l = _rig_point(_ledge_edge + Vector2(-facing * 6.0, -2.0))
@@ -662,6 +677,8 @@ func _update_rig(delta: float) -> void:
 			p.lift = HIP_Y
 			p.lift_w = 1.0
 			p.hand_abs = true   # gripping hand on the hinge; the trigger hand aims the rifle
+			p.hand_rot[1] = NAN
+			rig.fist_l = true
 			var sh := Vector2(SkeletonDef.OFF[SkeletonDef.SPINE].x, HIP_Y) + SkeletonDef.OFF[SkeletonDef.CHEST] + SkeletonDef.OFF[SkeletonDef.R_ARM]
 			p.hand_l = _rig_point(hang_point)
 			p.hand_r = sh + stock + aim_r * 0.24 * H + down * 0.03 * H
@@ -675,24 +692,41 @@ func _update_rig(delta: float) -> void:
 	p.finish(facing, delta)
 	var sh := p.pos[SkeletonDef.R_ARM]
 	var sh_fr := Vector2(sh.x * facing, sh.y)
-	var stock_fr := sh_fr + (held[2] as Vector2)
-	var muzzle_fr := sh_fr + (held[3] as Vector2)
+	var stock_fr := sh_fr + (held["from"] as Vector2)
+	var muzzle_fr := sh_fr + (held["to"] as Vector2)
+	# the weapon sits in the near fist where the arm actually put it (IK can fall short at full
+	# reach): shift it so its grip is the fist centre; the far fist's residual is the grip error
+	grip_err = Vector2.ZERO
+	if not slung() and p.ik:
+		var want: Vector2 = sh_fr + (held["g"][0] as Vector2)
+		var shift := _fist_fr(p, SkeletonDef.R_HAND) - want
+		grip_err.x = shift.length()
+		stock_fr += shift
+		muzzle_fr += shift
+		if held["g"][1] != null and p.ik_l and melee != 1 and grab.mode == Grab.NONE and not p.hand_abs:
+			grip_err.y = _fist_fr(p, SkeletonDef.L_HAND).distance_to(sh_fr + (held["g"][1] as Vector2) + shift)
 	rig.facing = facing
 	rig.slung = slung()
 	if rig.slung:   # rifle across the back: hip to shoulder blade
 		var b := p.pos[SkeletonDef.HIPS] + Vector2(-0.07 * H * facing, -0.02 * H)
 		var t := p.pos[SkeletonDef.CHEST] + Vector2.from_angle(p.rot[SkeletonDef.CHEST] - PI * 0.5) * 0.14 * H + Vector2(-0.07 * H * facing, 0.0)
 		rig.gun_from = b
-		rig.gun_to = b + (t - b).normalized() * maxf((held[3] as Vector2).distance_to(held[2]), 0.3 * H)
+		rig.gun_to = b + (t - b).normalized() * maxf((held["to"] as Vector2).distance_to(held["from"]), 0.3 * H)
+		rig.fist_r = false
 	else:
 		rig.gun_from = Vector2(stock_fr.x * facing, stock_fr.y)
 		rig.gun_to = Vector2(muzzle_fr.x * facing, muzzle_fr.y)
 	rig.flash = maxf(0.0, rig.flash - delta * 12.0)
 	rig.weapon = arms.cur
 	rig.bow_draw = arms.draw
+	rig.fist_l = rig.fist_l or melee == 1   # the cross is thrown with a fist
 	rig.queue_redraw()
 	var gun_w := rig.transform * rig.gun_to
 	muzzle_pos = global_position + gun_w
+
+## Fist centre of hand segment h in facing-right rig space (pose already mirrored by facing).
+func _fist_fr(p: Pose, h: int) -> Vector2:
+	return Vector2(p.pos[h].x * facing, p.pos[h].y) + Vector2(0.0, BodyDraw.FIST_C).rotated(p.rot[h] * facing)
 
 ## Procedural layers over the mocap: landing compression, foot planting, speed / acceleration
 ## lean, kinetic-chain trunk coil (punch, kick, throw), head stabilisation, breathing, smoothing.

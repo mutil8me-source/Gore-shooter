@@ -8,6 +8,7 @@ t() { local out; out=$(timeout 90 $G --headless --path project -- --qa=$1 ${2:--
 for s in flip fliphold roll ledge hang flipgrab carry shootwood grabbutton carrystable carrydoor meleebuttons hangkick runmelee enemyblock; do t $s; done
 t rooms --enemies
 for s in bodies throwhit throwbody flinch punch kick ko weapons blades crouch; do t $s --lab=one; done
+for s in grips axe; do t $s; done
 for s in bow stairs woodperf; do t $s; done
 t spray --lab=heart
 t headdecor --lab=one

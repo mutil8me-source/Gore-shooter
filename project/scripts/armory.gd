@@ -204,52 +204,87 @@ func _strike_part(x: Dictionary, part: BodyPart, at: Vector2, vel: Vector2) -> v
 		last = {"part": part.kind, "e": info.get("energy", 0.0), "bones": (info.get("bones", []) as Array).size(), "sever": sev}
 	pl._event("%s hits %s E=%d J" % [x["name"], part.kind, roundi(float(last.get("e", 0.0)))])
 
-## Hands and weapon line (rig space, facing applied by the caller) for the current weapon.
-## stock = shoulder-relative stock point, aim_r / down = facing-right aim frame.
-## Returns [hand_r, hand_l, from, to] (facing-right, shoulder-relative).
-func hold(stock: Vector2, aim_r: Vector2, down: Vector2) -> Array:
+## Round 8 grips: per weapon [near hand, far hand] as [t along the weapon (0 = stock / pommel,
+## 1 = muzzle / tip), px across it (+ = the underside: the n side), fist axis angle relative to
+## the weapon direction]. A null far grip = one-handed (the far hand keeps its own pose).
+## Guns: pistol grip (fist axis along the barrel, tipped down) and fore-end / handguard (fist
+## under it, knuckles up). Melee: the handle crosses the fist (axis perpendicular to the handle).
+const GRIPS := [
+	[[0.28, 6.0, 0.35], [0.6, 3.0, -1.2]],      # rifle
+	[[0.12, 5.0, 0.25], [0.1, 7.5, 0.6]],       # handgun (two-handed: the support hand wraps under)
+	[[0.27, 4.0, 0.35], [0.64, 3.0, -1.2]],     # shotgun (fore-end racks back after a shot)
+	[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],         # bow: string hand at the nock, bow hand on the handle
+	[[0.1, 0.0, 1.3], null],                    # knife
+	[[0.13, 0.0, 1.57], [0.04, 0.0, 1.57]],     # sword (hand-and-a-half)
+	[[0.32, 0.0, 1.57], [0.08, 0.0, 1.57]],     # axe (two-handed, the top hand slides up the haft)
+	[[0.16, 0.0, 1.57], null],                  # hammer
+]
+
+## Weapon line and hands for the current weapon (facing-right, shoulder-relative). stock =
+## shoulder-relative stock point, aim_r = facing-right aim. Returns {from, to, g: [near, far] fist
+## centres (far = null when one-handed), w: wrist targets, r: hand angles}.
+func hold(stock: Vector2, aim_r: Vector2, _down: Vector2) -> Dictionary:
 	var x := w()
 	const H := SkeletonDef.H
 	aim_r = aim_r.rotated(-rise)
-	down = Vector2(-aim_r.y, aim_r.x)
+	var f: Vector2
+	var t: Vector2
 	match x["kind"]:
 		"gun":
-			var hr := stock + aim_r * 0.13 * H + down * 0.035 * H
-			var hl := stock + aim_r * 0.3 * H + down * 0.02 * H
-			var a := 0.0
-			if cur == Weapons.HANDGUN:   # both arms out, two-handed grip
-				hr = stock + aim_r * 0.29 * H + down * 0.02 * H
-				hl = hr + down * 0.015 * H - aim_r * 0.01 * H
-				a = 0.25
-			elif cur == Weapons.SHOTGUN:   # pump: the fore hand racks after a shot
-				var rack := clampf(1.0 - absf(cd - 0.5) / 0.25, 0.0, 1.0) if cd > 0.25 else 0.0
-				hl = stock + aim_r * (0.33 - 0.09 * rack) * H + down * 0.025 * H
-			if reload_t > 0.0:   # off hand down to the magazine / the loading port
-				hl = stock + aim_r * 0.2 * H + down * 0.1 * H
-			return [hr, hl, stock + aim_r * a * H, stock + aim_r * (a + float(x["len"])) * H]
+			var a := 0.24 if cur == Weapons.HANDGUN else 0.0   # the handgun is held out at arm's length
+			f = stock + aim_r * a * H
+			t = f + aim_r * float(x["len"]) * H
 		"bow":   # bow arm straight out, the string hand pulls back to the cheek with the draw
-			var bh := stock + aim_r * 0.32 * H
-			var nock := stock + aim_r * (0.27 - 0.25 * draw) * H + down * 0.01 * H
-			return [nock, bh, nock, bh]
+			f = stock + aim_r * (0.27 - 0.19 * draw) * H - Vector2(-aim_r.y, aim_r.x) * 0.012 * H   # (anchor at the jaw)
+			t = stock + aim_r * 0.32 * H
 		_:
 			var u := swing_t / float(x["t"]) if swing_t >= 0.0 else -1.0
 			var base := aim_r.angle()
+			var d: Vector2
+			var hand: Vector2   # where the near fist goes
 			if cur == Weapons.KNIFE:   # a thrust along the aim
 				var th := sin(PI * clampf((u - 0.15) / 0.7, 0.0, 1.0)) if u >= 0.0 else 0.0
-				var hk := stock + aim_r * (0.14 + 0.18 * th) * H + down * 0.06 * H
-				return [hk, stock + aim_r * 0.08 * H + down * 0.12 * H, hk - aim_r * 0.02 * H, hk + aim_r * float(x["reach"]) * H]
-			# overhead swing: rest -> wind-up behind the head -> strike down through the aim -> recover
-			var a := base - 0.6
-			if u >= 0.0:
-				if u < 0.3:
-					a = lerpf(base - 0.6, base - 2.3, smoothstep(0.0, 1.0, u / 0.3))
-				elif u < 0.65:
-					a = lerpf(base - 2.3, base + 0.9, smoothstep(0.0, 1.0, (u - 0.3) / 0.35))
-				else:
-					a = lerpf(base + 0.9, base - 0.6, smoothstep(0.0, 1.0, (u - 0.65) / 0.35))
-			var d := Vector2.from_angle(a)
-			var hm := stock + Vector2(0.03 * H, 0.06 * H) + d * 0.24 * H
-			return [hm, hm - d * 0.07 * H, hm - d * 0.04 * H, hm + d * float(x["reach"]) * H]
+				d = aim_r
+				hand = stock + aim_r * (0.14 + 0.16 * th) * H + Vector2(-aim_r.y, aim_r.x) * 0.06 * H
+			else:   # overhead swing: rest -> wind-up behind the head -> strike down through the aim -> recover
+				var ang := base - 0.6
+				if u >= 0.0:
+					if u < 0.3:
+						ang = lerpf(base - 0.6, base - 2.3, smoothstep(0.0, 1.0, u / 0.3))
+					elif u < 0.65:
+						ang = lerpf(base - 2.3, base + 0.9, smoothstep(0.0, 1.0, (u - 0.3) / 0.35))
+					else:
+						ang = lerpf(base + 0.9, base - 0.6, smoothstep(0.0, 1.0, (u - 0.65) / 0.35))
+				d = Vector2.from_angle(ang)
+				hand = stock + Vector2(0.03 * H, 0.06 * H) + d * 0.24 * H
+			var L := (float(x["reach"]) + 0.06) * H
+			var g0: Array = GRIPS[cur][0]
+			f = hand - d * float(g0[0]) * L
+			t = f + d * L
+	return grips(f, t)
+
+## Fist centres, wrist targets and hand angles on the weapon line f -> t (facing-right).
+func grips(f: Vector2, t: Vector2) -> Dictionary:
+	var d := (t - f).normalized()
+	var n := Vector2(-d.y, d.x)
+	var L := f.distance_to(t)
+	var out := {"from": f, "to": t, "g": [null, null], "w": [null, null], "r": [NAN, NAN]}
+	for k in 2:
+		var gr = GRIPS[cur][k]
+		if gr == null:
+			continue
+		var tt: float = gr[0]
+		if cur == Weapons.SHOTGUN and k == 1 and cd > 0.25:   # pump: the fore hand racks back after a shot
+			tt -= 0.12 * clampf(1.0 - absf(cd - 0.5) / 0.25, 0.0, 1.0)
+		var g := f + d * tt * L + n * float(gr[1])
+		var ax := d.rotated(float(gr[2]))
+		if reload_t > 0.0 and k == 1 and w()["kind"] == "gun":   # off hand down to the magazine / loading port
+			g = f + d * 0.42 * L + n * 9.0
+			ax = d.rotated(-1.4)
+		out["g"][k] = g
+		out["w"][k] = g - ax * BodyDraw.FIST_C
+		out["r"][k] = Pose.rot_down(ax)
+	return out
 
 ## Trunk: wind-up twist back, strike whip forward (Pose.coil), the bow arm leans in.
 func coil() -> float:

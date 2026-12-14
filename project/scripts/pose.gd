@@ -32,6 +32,7 @@ var jump_u := -1.0                # round 7: standing-jump flight 0 takeoff .. 0
 var ik := false                  # arms reach for hand_r / hand_l (offsets from the near shoulder, facing-right space)
 var hand_r := Vector2.ZERO
 var hand_l := Vector2.ZERO
+var hand_rot := PackedFloat32Array([NAN, NAN])   # round 8: near / far hand angle (facing-right) for a grip; NAN = default
 var ik_l := true                  # the far (left) arm follows hand_l (off: its angles come from a clip)
 var hand_abs := false             # hand_r / hand_l are rig-space points (facing right, needs lift_w = 1)
 var aim := Vector2.RIGHT          # facing-right space
@@ -228,7 +229,7 @@ func _finish(facing: float, hip_y: float, delta := 0.0) -> void:
 		for k in (2 if ik_l else 1):
 			var a := S.R_ARM + 3 * k
 			_arm_ik(a, (hand_l if k else hand_r) - Vector2(0.0, lift) if hand_abs else near + (hand_l if k else hand_r))
-			rot[a + 2] = rot_down(aim) + (0.9 if k else 0.5)
+			rot[a + 2] = rot_down(aim) + (0.9 if k else 0.5) if is_nan(hand_rot[k]) else hand_rot[k]
 	for k in 2:   # round 7: a hand grips a point on the body (guarding, clutching a wound)
 		if grip_w[k] > 0.0:
 			var a := S.R_ARM + 3 * k

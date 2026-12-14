@@ -725,6 +725,79 @@ func t_stairs() -> bool:
 	detail = "frames on the flight %d, mean sole gap %.1f px, worst sole gap to the treads %.1f px, max chest lean %.2f rad, max thigh lift %.2f rad, highest point %.2f m (landing 3.3 m) [worst: %s] frames over 6 px: %d" % [n, sum_gap / maxf(n, 1), worst, lean, knee, -top / Player.PPM, wtxt, bad]
 	return n > 60 and worst < 8.0 and -top / Player.PPM > 3.2
 
+## GRIPS (round 8): every weapon idle, firing / drawing / swinging and reloading: the near fist
+## reaches its grip (IK shortfall, the weapon follows the fist) and the far fist sits on the far
+## grip (px), sampled every frame. Also walking with the rifle and crouched with the axe.
+func t_grips() -> bool:
+	var ok := true
+	var out := []
+	for wi in Weapons.W.size():
+		pl.arms.select(wi)
+		await wait(0.35)
+		var e := Vector2.ZERO
+		var x: Dictionary = Weapons.W[wi]
+		var acts := [{"aim": Vector2(1, -0.1).normalized()}, {"fire": true, "autofire": true, "aim": Vector2(1, 0.1).normalized()},
+			{"aim": Vector2(1, -0.4).normalized(), "move": 0.6}, {"aim": Vector2.RIGHT, "crouch": true, "fire": true}]
+		if x["kind"] == "bow":
+			acts[1] = {"fire": true, "fdrag": Vector2(-150, 30)}
+		for a in acts:
+			inp = a
+			for k in 40:
+				await get_tree().physics_frame
+				e = Vector2(maxf(e.x, pl.grip_err.x), maxf(e.y, pl.grip_err.y))
+		if x["kind"] == "gun":   # empty the magazine: the reload hand
+			pl.arms.ammo[wi] = 1
+			inp = {"fire": true, "autofire": true}
+			for k in 50:
+				await get_tree().physics_frame
+				e = Vector2(maxf(e.x, pl.grip_err.x), maxf(e.y, pl.grip_err.y))
+		inp = {}
+		await wait(0.3)
+		var good := e.x < 2.5 and e.y < 3.0
+		ok = ok and good
+		out.append("%s near %.1f far %.1f px" % [x["name"], e.x, e.y])
+	detail = ", ".join(out)
+	return ok
+
+## GRIPSHOW (screenshots): each weapon 0.6 s idle then 0.6 s firing / drawing / swinging.
+func t_gripshow() -> bool:
+	pl.cam_focus = Vector2(0, -0.1 * SkeletonDef.H)
+	for wi in Weapons.W.size():
+		pl.arms.select(wi)
+		pl.arms.cd = 0.0
+		inp = {"aim": Vector2(1, -0.15).normalized()}
+		await wait(0.6)
+		inp = {"fire": true, "autofire": true, "aim": Vector2(1, -0.15).normalized()}
+		if Weapons.W[wi]["kind"] == "bow":
+			inp = {"fire": true, "fdrag": Vector2(-150, 25)}
+		await wait(0.6)
+		inp = {}
+	return true
+
+## AXE (round 8): the bit faces forward / away from the player at rest and leads the swing.
+func t_axe() -> bool:
+	pl.arms.select(Weapons.AXE)
+	inp = {"aim": Vector2.RIGHT}
+	await wait(0.5)
+	var r := pl.rig
+	var dir := (r.gun_to - r.gun_from).normalized()
+	var bit := Vector2(-dir.y, dir.x) * r.facing
+	var rest_ok := bit.x * pl.facing > 0.0
+	var lead := 1.0
+	var tip_was := r.gun_to
+	inp = {"aim": Vector2.RIGHT, "fire": true}
+	for k in 45:
+		await get_tree().physics_frame
+		inp = {"aim": Vector2.RIGHT}
+		var d := (r.gun_to - r.gun_from).normalized()
+		var v := r.gun_to - tip_was
+		tip_was = r.gun_to
+		var u := pl.arms.swing_t / float(Weapons.W[Weapons.AXE]["t"])
+		if u > 0.32 and u < 0.62 and v.length() > 1.0:
+			lead = minf(lead, (Vector2(-d.y, d.x) * r.facing).dot(v.normalized()))
+	detail = "bit at rest points %s (x %.2f), bit vs swing direction min dot %.2f" % ["forward" if rest_ok else "BACK", bit.x * pl.facing, lead]
+	return rest_ok and lead > 0.5
+
 ## KICK: front kick into a living enemy (blunt hit) and into a chair (smashes it)
 func t_kick() -> bool:
 	var e: Enemy = Game.enemies[0]

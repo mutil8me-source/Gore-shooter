@@ -12,6 +12,8 @@ var gun_from := Vector2.ZERO
 var gun_to := Vector2.ZERO
 var flash := 0.0
 var slung := false                # rifle on the back (both hands busy)
+var fist_r := false               # round 8: hands closed round a grip / bar
+var fist_l := false
 var weapon := 0                   # Weapons index (round 7)
 var bow_draw := 0.0               # bow draw
 
@@ -22,7 +24,10 @@ func _draw() -> void:
 		if i == SkeletonDef.R_ARM and not slung:
 			_draw_gun()
 		var d: Array = SkeletonDef.SEG[i]
-		BodyDraw.draw_segment(self, d[8], facing, PALETTE, 0.6 if d[7] < 0 else 1.0, pose.xform(i))
+		var kind: String = d[8]
+		if (i == SkeletonDef.R_HAND and fist_r) or (i == SkeletonDef.L_HAND and fist_l):
+			kind = "fist"
+		BodyDraw.draw_segment(self, kind, facing, PALETTE, 0.6 if d[7] < 0 else 1.0, pose.xform(i))
 
 func _draw_gun() -> void:
 	var dir := (gun_to - gun_from).normalized()
@@ -68,7 +73,8 @@ func _draw_gun() -> void:
 					draw_colored_polygon(PackedVector2Array([hilt - n * 2.0, gun_to - dir * 6.0 - n * 1.5, gun_to, gun_to - dir * 6.0 + n * 1.0, hilt + n * 1.5]), Color(0.72, 0.74, 0.78))
 				Weapons.AXE:
 					draw_line(gun_from, gun_to, Color(0.4, 0.26, 0.12), 4.0)
-					draw_colored_polygon(PackedVector2Array([gun_to - dir * 3.0 - n * 2.0, gun_to - dir * 14.0 - n * 13.0, gun_to + dir * 3.0 - n * 14.0, gun_to + dir * 2.0 + n * 2.0]), Color(0.55, 0.56, 0.6))
+					# round 8: the bit faces the way the swing travels (+n: away from the player), the poll behind
+					draw_colored_polygon(PackedVector2Array([gun_to - dir * 3.0 + n * 2.0, gun_to - dir * 14.0 + n * 13.0, gun_to + dir * 3.0 + n * 14.0, gun_to + dir * 2.0 - n * 4.0]), Color(0.55, 0.56, 0.6))
 				_:
 					draw_line(gun_from, gun_to, Color(0.4, 0.26, 0.12), 4.0)
 					draw_line(gun_to - n * 7.0, gun_to + n * 9.0, Color(0.3, 0.3, 0.32), 8.0)
