@@ -9,6 +9,7 @@ for s in flip fliphold roll ledge hang flipgrab carry shootwood grabbutton carry
 t rooms --enemies
 for s in bodies throwhit throwbody flinch punch kick ko weapons blades crouch; do t $s --lab=one; done
 for s in grips axe crouchwall chaingrab dangles; do t $s; done
+for s in aidetect aiclimb aistairs aidoor aimelee aigun aicover aiflee aipickup aideath; do t $s; done
 for s in bow stairs woodperf; do t $s; done
 t spray --lab=heart
 t headdecor --lab=one

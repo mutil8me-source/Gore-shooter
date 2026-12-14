@@ -238,7 +238,8 @@ func _process(delta: float) -> void:
 	var a := _xy(_pos if _stick_i != -1 else Vector2.ZERO) | _xy(tap_pos if tap else Vector2.ZERO) << 32
 	var b := _xy(grab_drag if grab else Vector2.ZERO) | (_fps_ver & 0xFFFF) << 32 | (int(running) | int(tap) << 1 | int(jump) << 2 | int(grab) << 3 | int(punch) << 4 | int(kick) << 5) << 48 \
 		| (_stick_i + 1) << 54 | (_fire_i + 1) << 58
-	var c := "%s%d%d" % [Game.player.arms.label(), int(crouch), _xy(fire_drag)]
+	var pl := Game.player
+	var c := "%s%d%d|%d|%d|%d" % [Game.player.arms.label(), int(crouch), _xy(fire_drag), roundi(pl.health), mini(roundi(pl.hurt_t * 10.0), 9), int(pl.dead_t >= 0.0)]
 	if a != _sig_a or b != _sig_b or c != _sig_c or Game.level.room != _sig_room or _msg_t > -0.1 or _fade_t > -0.05:
 		_sig_a = a
 		_sig_b = b
@@ -327,6 +328,21 @@ func _on_draw() -> void:
 	c.draw_rect(Rect2(0, 0, 230, 26), Color(0, 0, 0, 0.4))
 	c.draw_string(font, Vector2(8, 19), _fps_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1, 1, 1, 0.9))
 	c.draw_string(font, Vector2(8, 44), Game.level.room, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1, 1, 1, 0.6))
+	# round 8: health bar, hurt vignette, death
+	var pl := Game.player
+	var hp := clampf(pl.health / Player.HP_MAX, 0.0, 1.0)
+	c.draw_rect(Rect2(8, 54, 164, 14), Color(0, 0, 0, 0.5))
+	c.draw_rect(Rect2(10, 56, 160 * hp, 10), Color(0.85, 0.1, 0.1).lerp(Color(0.25, 0.8, 0.3), hp))
+	var vg := maxf(0.6 * (1.0 - pl.hurt_t / 0.9), 0.35 * (1.0 - hp / 0.35))
+	if vg > 0.0 or pl.dead_t >= 0.0:
+		if pl.dead_t >= 0.0:
+			vg = 0.7
+		for k in 6:
+			var m := 14.0 * k
+			c.draw_rect(Rect2(m, m, s.x - 2.0 * m, s.y - 2.0 * m), Color(0.6, 0.0, 0.0, vg * (1.0 - k / 6.0)), false, 14.0)
+	if pl.dead_t >= 0.0:
+		c.draw_rect(Rect2(Vector2.ZERO, s), Color(0, 0, 0, clampf(pl.dead_t / Player.RESPAWN_T, 0.0, 0.7)))
+		c.draw_string(font, Vector2(0, s.y * 0.45), "YOU DIED", HORIZONTAL_ALIGNMENT_CENTER, s.x, 48, Color(0.9, 0.1, 0.1))
 	if _fade_t > 0.0 and _fade_len > 0.0:
 		c.draw_rect(Rect2(Vector2.ZERO, s), Color(0, 0, 0, clampf(1.0 - absf(_fade_t - _fade_len) / _fade_len, 0.0, 1.0)))
 	if _msg_t > 0.0:

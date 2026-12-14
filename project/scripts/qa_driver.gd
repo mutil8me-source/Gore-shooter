@@ -1340,6 +1340,7 @@ func t_perf() -> bool:
 ## dangling-object count of the room.
 func t_aiperf() -> bool:
 	pl.god = true
+	await _place(Vector2(7.0 * Player.PPM, -10.0))   # mid-lobby: blows can't knock him out through a door (a room load would swamp the figure)
 	var x0 := pl.global_position.x
 	for i in 4:
 		var e: Enemy = Game.main.spawn_enemy(Vector2(x0 + (3.0 + 1.5 * i) * Player.PPM * (1.0 if i % 2 == 0 else -0.6), 0.0), "aiperf%d" % i)
@@ -1355,9 +1356,8 @@ func t_aiperf() -> bool:
 		s_pr += Performance.get_monitor(Performance.TIME_PROCESS)
 		s_ph += Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS)
 		k += 1
-	print("pf per physics frame us: melee %.0f enemies %.0f player %.0f" % [Enemy.pf[0] / float(Enemy.pf[3]), Enemy.pf[1] / float(Enemy.pf[3]), Enemy.pf[2] / float(Enemy.pf[3])])
 	var d: Dangle = Game.level.dangle
-	detail = "4 AI enemies, 10 s: proc %.3f ms, phys %.3f ms per frame, dangling here %d" % [1000.0 * s_pr / k, 1000.0 * s_ph / k, d.count() if d else 0]
+	detail = "room %s, men %d, " % [Game.level.room, Game.enemies.size()] + "4 AI enemies, 10 s: proc %.3f ms, phys %.3f ms per frame, dangling here %d" % [1000.0 * s_pr / k, 1000.0 * s_ph / k, d.count() if d else 0]
 	return k > 100
 
 ## DANGLES (round 8): every room 1.2 s with the player walking through its hanging things:
@@ -1681,6 +1681,7 @@ func t_aistairs() -> bool:
 func t_aidoor() -> bool:
 	await _go("Garage", "spawn")
 	pl.god = true
+	pl.global_position.x = 8.5 * Player.PPM   # clear of the car (it blocks his view of the spawn)
 	var ds := Rooms.doors("Garage")
 	var di := -1
 	for i in ds.size():
