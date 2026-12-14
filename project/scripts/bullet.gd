@@ -25,6 +25,8 @@ var life := 0.12                  # s (~75 m of flight)
 var pj := {}                      # Weapons.proj (empty: the 5.56 round)
 var mass := MASS
 var arrow := false
+var hostile := false               # round 8: an enemy's round: it can hit the player (rig segments)
+var dmg := 0.0                     # player damage per hit
 var _tail := Vector2.ZERO
 var _q := PhysicsRayQueryParameters2D.new()
 
@@ -53,6 +55,13 @@ func _physics_process(delta: float) -> void:
 		_q.from = from
 		_q.to = to
 		var hit := space.intersect_ray(_q)
+		if hostile:
+			var ph := Game.player.body_hit(from, to)
+			if not ph.is_empty() and (hit.is_empty() or from.distance_squared_to(ph["entry"]) < from.distance_squared_to(hit["position"])):
+				Game.player.take_hit(ph, velocity.normalized(), dmg, 0, velocity.length() * mass * 0.3)
+				to = ph["entry"]
+				velocity = Vector2.ZERO
+				break
 		if hit.is_empty():
 			break
 		var col: Object = hit["collider"]

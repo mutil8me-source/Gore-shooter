@@ -132,6 +132,7 @@ func _shoot(x: Dictionary, k: float) -> void:
 			b.exclude.append(pl._swing.get_rid())
 		Game.fx_root.add_child(b)
 	shots += 1
+	EnemyAI.noise(pl.muzzle_pos)   # round 8: the men in the room hear it
 	var p := int(x["n"]) * float(x["m"]) * v * (GAS if x["kind"] == "gun" else 1.0)   # kg m/s
 	last = {"dir": dir, "v": v, "n": x["n"], "e": 0.5 * float(x["m"]) * v * v * int(x["n"]), "p": p}
 	if x["kind"] == "gun":

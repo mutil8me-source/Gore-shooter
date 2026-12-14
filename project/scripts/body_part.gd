@@ -54,6 +54,7 @@ var cut_hi := false
 var driven := true              # posed by the enemy animation (kinematic)
 var attached := true            # still connected to the torso of its owner
 var dmg: Damage = null           # inner layers; null until first damaged
+var fist := false                # round 8: a whole hand closed round a grip (drawn as a fist)
 var shift := Vector2.ZERO       # body origin (centroid) in segment coordinates
 var _shape := PackedVector2Array()   # clipped silhouette, facing right
 var _hull := PackedVector2Array()    # its convex hull (closed), cached: shapes and every bullet use it
@@ -71,7 +72,7 @@ func setup(i: int, enemy_: Enemy, palette_: Dictionary) -> void:
 	z_index = 3 + d[7]
 	z_as_relative = false
 	collision_layer = Game.LAYER_ENEMY
-	collision_mask = Game.LAYER_WORLD | Game.LAYER_PROP
+	collision_mask = 0   # round 8: posed by the animation while alive (no world contacts to compute); set on release
 	freeze_mode = RigidBody2D.FREEZE_MODE_KINEMATIC
 	freeze = true
 	linear_damp = 0.15
@@ -131,7 +132,10 @@ func _apply_shapes() -> void:
 func _draw() -> void:
 	draw_set_transform(-shift * Vector2(facing, 1.0), 0.0, Vector2(facing, 1.0))
 	var sh := Color(shade, shade, shade)
-	BodyDraw.draw_body(self, kind, _shape, palette, sh)
+	if fist and dmg == null and lo == -INF and hi == INF:
+		BodyDraw.draw_body(self, "fist", BodyDraw.outline("fist"), palette, sh)
+	else:
+		BodyDraw.draw_body(self, kind, _shape, palette, sh)
 	if kind == "head" and enemy and enemy.helmet:
 		Armor.draw_on_head(self, sh, _shape)
 	if dmg:
@@ -307,6 +311,7 @@ func split(s: float) -> BodyPart:
 	piece.dmg = _inner().copy()
 	piece.driven = false
 	piece.freeze = false
+	piece.collision_mask = Game.LAYER_WORLD | Game.LAYER_PROP
 	var t := seg_xform()
 	hi = s
 	cut_hi = true

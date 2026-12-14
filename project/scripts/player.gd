@@ -196,6 +196,14 @@ func _read_input() -> void:
 	_fire = _fire or Input.is_physical_key_pressed(KEY_J) or Input.is_physical_key_pressed(KEY_CTRL)
 	if autotest:
 		_autopilot()
+	if stun_t > 0.0:   # grabbed / thrown: no control
+		_move = 0.0
+		_jump = false
+		_fire = false
+		_punch = false
+		_kick = false
+		_grab = false
+		return
 	if not qa.is_empty():   # scripted QA input (QaDriver)
 		_move = qa.get("move", 0.0)
 		_jump = qa.get("jump", false)
@@ -243,7 +251,19 @@ func slung() -> bool:
 	return grab.mode == Grab.TWO or grab.mode == Grab.SHOULDER or state == CLIMB or state == FLIP or state == ROLL
 
 func _physics_process(delta: float) -> void:
+	if dead_t >= 0.0:
+		_dead_step(delta)
+		return
+	hurt_t += delta
+	stun_t -= delta
+	if hurt_t > REGEN_DELAY:
+		health = minf(HP_MAX, health + REGEN * delta)
 	_read_input()
+	if stun_t > 0.0 and is_instance_valid(held_by) and held_by.alive:   # in an enemy's grip
+		global_position = held_by.hold_point()
+		velocity = Vector2.ZERO
+		_update_rig(delta)
+		return
 	if _aim_in.length() > 0.2:
 		aim = _aim_in.normalized()
 	elif absf(_move) > 0.2:
@@ -266,7 +286,7 @@ func _physics_process(delta: float) -> void:
 	_update_rig(delta)
 	grab.update(_hold_point(), delta)
 	_melee_step(delta)
-	if state != HANG and state != CLIMB:
+	if state != HANG and state != CLIMB and stun_t <= 0.0:   # (not thrown out through a door)
 		Game.level.check_doors(self, delta)
 	arms.step(delta, _fire, _fire_drag)
 	_crouch_step(delta)
@@ -608,6 +628,8 @@ func _rig_point(w: Vector2) -> Vector2:
 func _update_rig(delta: float) -> void:
 	var p := rig.pose
 	var body_rot := spin * (spin_dir if state == FLIP or state == ROLL else facing)
+	if stun_t > 0.0 and not is_on_floor():   # thrown: tumbling
+		body_rot = -facing * 0.6 * minf(stun_t, 1.0)
 	var pivot := Vector2(0.0, pivot_y)
 	rig.transform = Transform2D(body_rot, pivot - pivot.rotated(body_rot))
 	var aim_b := aim.rotated(-body_rot)
@@ -959,3 +981,125 @@ func _crouch_step(delta: float) -> void:
 			seen += 1
 	_q.collision_mask = Game.LAYER_WORLD
 	exposure = seen / 5.0
+
+# ---- Round 8: health, wounds, death and respawn. Enemy bullets, blades, fists and feet land on
+# the rig's own segments (body_hit: the same anatomy the enemies have): a head hit counts double,
+# limbs less. Each hit leaves a layered wound on that segment (cloth -> skin -> muscle -> core) and
+# blood. Out of combat for REGEN_DELAY s the player recovers. At 0 he collapses and, after
+# RESPAWN_T, comes back at the door he entered the room by (the room's men reset; the dead stay dead).
+const HP_MAX := 100.0
+const REGEN_DELAY := 5.0
+const REGEN := 5.0                    # hp/s
+const RESPAWN_T := 2.6
+const SEG_MULT := {"head": 2.0, "chest": 1.0, "abdomen": 1.0, "pelvis": 0.9, "upperarm": 0.5, "forearm": 0.45,
+	"hand": 0.35, "thigh": 0.6, "shin": 0.5, "foot": 0.4}
+const THICK := {"head": 0.065 * H, "chest": 0.065 * H, "abdomen": 0.055 * H, "pelvis": 0.06 * H, "upperarm": 0.03 * H,
+	"forearm": 0.025 * H, "hand": 0.02 * H, "thigh": 0.045 * H, "shin": 0.03 * H, "foot": 0.03 * H}
+var health := HP_MAX
+var god := false                      # QA: hits register but do no harm
+var dead_t := -1.0                    # >= 0: down for this long
+var hurt_t := 99.0                    # s since the last hit
+var stun_t := 0.0                     # s without control (grabbed, thrown)
+var held_by: Enemy = null
+var hits_taken := 0
+var deaths := 0
+
+## First rig segment the world path a -> b passes within its thickness (+ pad):
+## {seg, kind, entry (world)} or {}.
+func body_hit(a: Vector2, b: Vector2, pad := 0.0) -> Dictionary:
+	if dead_t >= 0.0:
+		return {}
+	var c := global_position + Vector2(0.0, -0.5 * H)
+	if Geometry2D.get_closest_point_to_segment(c, a, b).distance_to(c) > 0.8 * H + pad:
+		return {}
+	var p := rig.pose
+	var best := {}
+	var bt := INF
+	for i in SkeletonDef.COUNT:
+		var kind: String = SkeletonDef.SEG[i][8]
+		var ax := Vector2(0.0, (-1.0 if i <= SkeletonDef.HEAD else 1.0) * float(SkeletonDef.SEG[i][4]) * H)
+		var s0 := global_position + rig.transform * p.pos[i]
+		var s1 := global_position + rig.transform * (p.pos[i] + ax.rotated(p.rot[i]))
+		var q := Geometry2D.get_closest_points_between_segments(a, b, s0, s1)
+		if q[0].distance_to(q[1]) < THICK[kind] + pad:
+			var t := a.distance_squared_to(q[0])
+			if t < bt:
+				bt = t
+				best = {"seg": i, "kind": kind, "entry": q[0].move_toward(q[1], maxf(0.0, q[0].distance_to(q[1]) - THICK[kind]))}
+	return best
+
+## A hit h (body_hit) travelling dir: dmg before the segment factor; kind 0 bullet / 1 blade / 2 blow;
+## push = px/s of knock-back.
+func take_hit(h: Dictionary, dir: Vector2, dmg: float, kind: int, push := 0.0) -> void:
+	if dead_t >= 0.0 or h.is_empty():
+		return
+	var i: int = h["seg"]
+	var at: Vector2 = h["entry"]
+	var k: float = SEG_MULT[h["kind"]]
+	hits_taken += 1
+	hurt_t = 0.0
+	if not god:
+		health -= dmg * k
+	var xf := rig.pose.xform(i)
+	var inv := (rig.global_transform * xf).affine_inverse()
+	var loc := inv * at
+	var ld := inv.basis_xform(dir)
+	rig.add_wound(i, Vector2(loc.x * facing, loc.y), [2.2, 2.4, 4.0][kind], kind, Vector2(ld.x * facing, ld.y).angle())
+	Game.blood.spray(at, -dir.rotated(randf_range(-0.5, 0.5)) if kind == 0 else dir.rotated(randf_range(-0.5, 0.5)), 0.5 if kind == 2 else 0.9, 5 if kind == 2 else 12)
+	if kind != 2:
+		Game.blood.add_bleeder(rig, at, -dir, 6.0, 2.0)
+	velocity += dir * push
+	recoil = maxf(recoil, 1.4)   # (flinch: the weapon and the shoulders jolt)
+	_event("hurt %s %.0f hp=%.0f" % [h["kind"], dmg * k, health])
+	if health <= 0.0:
+		_die()
+
+func _die() -> void:
+	dead_t = 0.0
+	deaths += 1
+	health = 0.0
+	if state == HANG and is_instance_valid(_swing):
+		_end_hang(false)
+	_cs.disabled = false
+	_set_state(GROUND)
+	grab.release()
+	melee = 0
+	stun_t = 0.0
+	Game.blood.spray(global_position + Vector2(0, -0.6 * H), Vector2(-facing, -0.3), 1.0, 20)
+	_event("player died")
+
+## Collapsing (falls back about the feet, knees giving), then the respawn.
+func _dead_step(delta: float) -> void:
+	dead_t += delta
+	velocity.x = move_toward(velocity.x, 0.0, 600.0 * delta)
+	velocity.y += Game.GRAVITY * delta
+	move_and_slide()
+	var u := smoothstep(0.0, 0.8, dead_t)
+	spin = -0.5 * PI * u
+	pivot_y = 0.0
+	crouch_w = maxf(crouch_w, 0.6 * (1.0 - u))
+	_fire = false
+	_move = 0.0
+	_update_rig(delta)
+	if dead_t > 0.9 and dead_t - delta <= 0.9:
+		Game.blood.add_decal(global_position + Vector2(-facing * 0.4 * H, -2.0), Vector2.UP, 16.0)
+	if dead_t >= RESPAWN_T:
+		_respawn()
+
+func _respawn() -> void:
+	dead_t = -1.0
+	health = HP_MAX
+	hurt_t = 99.0
+	spin = 0.0
+	pivot_y = HIP_Y
+	crouch_w = 0.0
+	velocity = Vector2.ZERO
+	rig.clear_wounds()
+	Game.level.respawn(self)
+	_event("respawn %s" % Game.level.room)
+
+## Thrown by an enemy (grab-throw): v px/s, no control for t s.
+func thrown(v: Vector2, t: float) -> void:
+	held_by = null
+	stun_t = t
+	velocity = v

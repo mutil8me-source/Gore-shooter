@@ -37,6 +37,13 @@ var _lamps: Array = []            # [pos, hanging]
 var _fade := 0.0                  # >0 while fading out; then the room swaps
 var _pending := []                # [room index, side]
 var _cool := 0.0
+## Round 8: men chasing the player follow him through a door (room graph: they arrive by the
+## same door after the time it would take them to run to it); until he loses them they are
+## "away" from their own room.
+var away := {}                    # spawn id -> true while following the player
+var _followers: Array = []        # [eta s, id, health, helmet]
+var _arrive := Vector2.ZERO       # where the player came in (the followers' door)
+var _entry := -1                  # door index the player came in by (respawn point)
 
 func _ready() -> void:
 	props = Node2D.new()
@@ -47,6 +54,7 @@ func _ready() -> void:
 func load_room(name: String, door := -1) -> void:
 	_unload()
 	room = name
+	_entry = door
 	var d: Dictionary = Rooms.ROOMS[name]
 	var w: float = d.w * PPM
 	var h: float = d.h * PPM
@@ -120,7 +128,7 @@ func load_room(name: String, door := -1) -> void:
 	if not Game.flag("noenemies") and not Game.main._lab:
 		for k in foes.size():
 			var id := "%s#%d" % [name, k]
-			if dead.has(id):
+			if dead.has(id) or away.has(id):
 				continue
 			var fp: Vector2 = Vector2(foes[k] * PPM, 0) if foes[k] is float else Vector2(foes[k][0], -foes[k][1]) * PPM
 			Game.main.spawn_enemy(fp + Vector2(0, -10), id)
@@ -134,6 +142,7 @@ func load_room(name: String, door := -1) -> void:
 		player_spawn = Vector2(d.qa.get("spawn", [1.0, 0.0])[0] * PPM, -4.0)
 	else:
 		player_spawn = Vector2(ENTRY, -4.0)
+	_arrive = player_spawn
 	_cool = 0.5
 	if Game.player:
 		apply_camera(Game.player.cam)
@@ -205,6 +214,15 @@ func apply_camera(cam: Camera2D) -> void:
 ## starts the fade; at black the rooms swap and the carried bodies come along.
 func check_doors(pl: Player, delta: float) -> void:
 	_cool -= delta
+	for f in _followers:   # pursuers coming through the door
+		f[0] -= delta
+		if f[0] <= 0.0 and _fade <= 0.0:
+			var e := Game.main.spawn_enemy(_arrive + Vector2(0, -6), f[1])
+			e.health = f[2]
+			e.helmet = f[3]
+			e.brain.pursue(pl.global_position)
+			_followers.erase(f)
+			break
 	if _fade > 0.0:
 		_fade -= delta
 		if _fade <= 0.0:
@@ -227,6 +245,18 @@ func check_doors(pl: Player, delta: float) -> void:
 		else:
 			go = pl.position.x < 2.0 if dd.side < 0 else pl.position.x > w - 2.0
 		if go:
+			var old := _followers.duplicate()   # (still on their way: they keep coming)
+			_followers.clear()
+			for f in old:
+				f[0] += 1.5
+				_followers.append(f)
+			for e in Game.enemies:
+				if e.alive and e.brain and e.spawn_id != "":
+					if e.brain.hunting():
+						away[e.spawn_id] = true
+						_followers.append([0.6 + e.root_pos.distance_to(pl.position) / Enemy.RUN_SPEED, e.spawn_id, e.health, e.helmet])
+					else:
+						away.erase(e.spawn_id)   # (lost him: back to his own room)
 			_pending = [dd.to, dd.k]
 			_fade = FADE
 			_up_t = 0.0
@@ -286,6 +316,16 @@ func _swap(pl: Player) -> void:
 	pl.grab.moved(shift)   # (anchor)
 	pl.cam.reset_smoothing()
 	pl._event("room %s" % room)
+
+## Player respawn: the room he is in is rebuilt (its men reset, the dead stay dead) and he comes
+## back in by the door he entered it by; pursuers go home.
+func respawn(pl: Player) -> void:
+	_followers.clear()
+	away.clear()
+	Game.hud.fade(FADE)
+	load_room(room, _entry)
+	pl.position = player_spawn
+	pl.cam.reset_smoothing()
 
 ## Records a death for persistence.
 func on_enemy_killed(e: Enemy) -> void:

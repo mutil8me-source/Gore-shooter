@@ -36,6 +36,7 @@ func wait(s: float) -> void:
 func _run() -> void:
 	await wait(0.6)   # settle on the floor
 	var name := Game.arg("qa")
+	pl.god = not name.begins_with("ai") or name == "aiperf"   # (scenarios that test other things: hits do no harm)
 	if Game.arg("slowmo") != "":   # screenshots: slow motion
 		Engine.time_scale = Game.arg("slowmo").to_float()
 	print("[qa] start ", name)
@@ -1338,7 +1339,7 @@ func t_perf() -> bool:
 ## (invulnerable) for 10 s: frame cost with the AI thinking, moving and attacking, plus the
 ## dangling-object count of the room.
 func t_aiperf() -> bool:
-	pl.set("god", true)
+	pl.god = true
 	var x0 := pl.global_position.x
 	for i in 4:
 		var e: Enemy = Game.main.spawn_enemy(Vector2(x0 + (3.0 + 1.5 * i) * Player.PPM * (1.0 if i % 2 == 0 else -0.6), 0.0), "aiperf%d" % i)
@@ -1354,6 +1355,7 @@ func t_aiperf() -> bool:
 		s_pr += Performance.get_monitor(Performance.TIME_PROCESS)
 		s_ph += Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS)
 		k += 1
+	print("pf per physics frame us: melee %.0f enemies %.0f player %.0f" % [Enemy.pf[0] / float(Enemy.pf[3]), Enemy.pf[1] / float(Enemy.pf[3]), Enemy.pf[2] / float(Enemy.pf[3])])
 	var d: Dangle = Game.level.dangle
 	detail = "4 AI enemies, 10 s: proc %.3f ms, phys %.3f ms per frame, dangling here %d" % [1000.0 * s_pr / k, 1000.0 * s_ph / k, d.count() if d else 0]
 	return k > 100
@@ -1605,3 +1607,198 @@ func t_chaingrab() -> bool:
 	await wait(1.4)
 	detail = "caught chain=%s (rope %.0f px) still hanging=%s swing %.2f rad, chain-to-hand %.1f px, pendulum length err %.1f px, released: chain swinging=%s player %s" % [on_chain, rope, hung, ang, err, rope_err, awake, Player.STATE_NAMES[pl.state]]
 	return on_chain and hung and ang > 0.35 and err < 4.0 and rope_err < 2.0 and awake and pl.state == Player.GROUND
+
+# ---- Round 8 enemy AI scenarios (EnemyAI on; the player takes damage unless noted)
+func _foe(x_m: float, w: int, id: String, y_m := 0.0) -> Enemy:
+	Game.set_arg("foewpn", str(w))
+	var e := Game.main.spawn_enemy(Vector2(x_m * Player.PPM, -y_m * Player.PPM - 10.0), id)
+	return e
+
+func _until(cond: Callable, t: float) -> float:
+	var t0 := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - t0 < t * 1000.0:
+		if cond.call():
+			return (Time.get_ticks_msec() - t0) / 1000.0
+		await get_tree().physics_frame
+	return -1.0
+
+## Unseen behind his back and quiet: he stays put. A gunshot: he turns, sees, and comes.
+func t_aidetect() -> bool:
+	await _go("Garage", "spawn")
+	pl.god = true
+	var e := _foe(pl.global_position.x / Player.PPM + 5.0, -1, "qadet")
+	await get_tree().physics_frame
+	e._set_facing(1.0)
+	e.brain._wait = 9.0
+	inp = {"aim": Vector2.RIGHT}
+	await wait(1.5)
+	var quiet := not e.brain.seen and e.brain.state == EnemyAI.PATROL
+	inp = {"aim": Vector2(0.2, -1.0).normalized(), "fire": true}
+	await wait(0.12)
+	inp = {"aim": Vector2.RIGHT}
+	var t := await _until(func() -> bool: return e.brain.state in [EnemyAI.FIGHT, EnemyAI.CHASE], 4.0)
+	var d0 := absf(e.root_pos.x - pl.global_position.x)
+	await wait(1.5)
+	var d1 := absf(e.root_pos.x - pl.global_position.x)
+	detail = "behind his back + quiet: unseen=%s; after a shot: engaged in %.2f s (states %s), closes %.0f -> %.0f px" % [quiet, t, e.brain.states.keys(), d0, d1]
+	return quiet and t >= 0.0 and d1 < d0
+
+## Player on the lobby balcony (3.3 m up, no stairs): he climbs the edge to get at him.
+func t_aiclimb() -> bool:
+	Game.level.load_room("Lobby")
+	await _place(Vector2(12.0 * Player.PPM, -3.3 * Player.PPM - 10.0))
+	pl.god = true
+	var e := _foe(4.0, -1, "qaclimb")
+	await wait(0.5)
+	inp = {"aim": Vector2(0.3, -1.0).normalized(), "fire": true}   # (out of his sight up there: a shot gives him away)
+	await wait(0.12)
+	inp = {"aim": Vector2.LEFT}
+	var t := await _until(func() -> bool: return e.root_pos.y < -3.0 * Player.PPM, 16.0)
+	var climbed := e.climb_t >= 0.0 or t >= 0.0
+	await wait(1.5)
+	detail = "on the balcony after %.1f s (y %.0f), states %s, now %.0f px from the player" % [t, e.root_pos.y, e.brain.states.keys(), e.root_pos.distance_to(pl.global_position)]
+	return t >= 0.0 and climbed
+
+## Player on the stair landing: he takes the flight.
+func t_aistairs() -> bool:
+	Game.level.load_room("Main stairs")
+	await _place(Vector2(7.4 * Player.PPM, -3.3 * Player.PPM - 10.0))
+	pl.god = true
+	var e := _foe(0.6, Weapons.KNIFE, "qastair")
+	var mid := false
+	var t0 := Time.get_ticks_msec()
+	var t := -1.0
+	while Time.get_ticks_msec() - t0 < 14000:
+		await get_tree().physics_frame
+		mid = mid or (e.root_pos.y < -1.0 * Player.PPM and e.root_pos.y > -2.5 * Player.PPM and e.climb_t < 0.0)
+		if e.root_pos.y < -3.0 * Player.PPM:
+			t = (Time.get_ticks_msec() - t0) / 1000.0
+			break
+	detail = "up the flight (seen mid-flight walking=%s) in %.1f s, states %s" % [mid, t, e.brain.states.keys()]
+	return t >= 0.0 and mid
+
+## He follows the player through a door (arrives by the same door) and keeps after him.
+func t_aidoor() -> bool:
+	await _go("Garage", "spawn")
+	pl.god = true
+	var ds := Rooms.doors("Garage")
+	var di := -1
+	for i in ds.size():
+		if ds[i].side != 0 and ds[i].y == 0.0:
+			di = i
+	var side: int = ds[di].side
+	var e := _foe(pl.global_position.x / Player.PPM - side * 2.5, -1, "Garage#qa")
+	await get_tree().physics_frame
+	e._set_facing(float(side))
+	await wait(1.0)
+	var hunting: bool = e.brain.hunting()
+	pl.qa_run = true
+	inp = {"move": float(side), "aim": Vector2(side, 0)}
+	var t := await _until(func() -> bool: return Game.level.room != "Garage", 8.0)
+	pl.qa_run = false
+	inp = {"aim": Vector2(-side, 0)}
+	var room := Game.level.room
+	var t2 := await _until(func() -> bool:
+		for f in Game.enemies:
+			if f.spawn_id == "Garage#qa":
+				return true
+		return false, 8.0)
+	var f: Enemy = null
+	for x in Game.enemies:
+		if x.spawn_id == "Garage#qa":
+			f = x
+	var d0 := f.root_pos.distance_to(pl.global_position) if f else -1.0
+	await wait(1.5)
+	var d1 := f.root_pos.distance_to(pl.global_position) if f else -1.0
+	detail = "hunting=%s, player out to %s after %.1f s; he came through the door %.1f s later, %.0f -> %.0f px from the player" % [hunting, room, t, t2, d0, d1]
+	return hunting and t >= 0.0 and t2 >= 0.0 and d1 < 1.5 * Player.PPM
+
+## Fists and feet, then an axe: blows land on the player's body (wounds, health down).
+func t_aimelee() -> bool:
+	await _go("Garage", "spawn")
+	var x := pl.global_position.x / Player.PPM
+	var e := _foe(x + 2.0, -1, "qamel")
+	inp = {"aim": Vector2.RIGHT}
+	await wait(6.0)
+	var h0 := pl.health
+	var fists := e.hits
+	var moves := e.brain.states.keys()
+	e.health = 0.0
+	e.die(null, Vector2.ZERO, Vector2.ZERO)
+	pl.health = 100.0
+	var a := _foe(x - 2.0, Weapons.AXE, "qaaxe")
+	inp = {"aim": Vector2.LEFT}
+	await wait(5.0)
+	detail = "fists: %d blows landed, hp 100 -> %.0f (states %s); axe: %d hits, hp -> %.0f; wounds on the rig %d, deaths %d" % [fists, h0, moves, a.hits, pl.health, pl.rig.wounds.size(), pl.deaths]
+	return fists > 0 and h0 < 100.0 and a.hits > 0 and pl.rig.wounds.size() > 0
+
+## A gunman: holds his range, fires; rounds hit the player's segments.
+func t_aigun() -> bool:
+	await _go("Garage", "spawn")
+	var e := _foe(pl.global_position.x / Player.PPM + 6.0, Weapons.HANDGUN, "qagun")
+	inp = {"aim": Vector2.RIGHT}
+	await wait(7.0)
+	detail = "handgun: %d shots, %d hits on the player, hp %.0f, dist %.1f m, states %s" % [e.shots, pl.hits_taken, pl.health, absf(e.root_pos.x - pl.global_position.x) / Player.PPM, e.brain.states.keys()]
+	return e.shots > 0 and pl.hits_taken > 0 and pl.health < 100.0
+
+## Wounded rifleman with a crate nearby: gets behind it, crouches, pops up to fire.
+func t_aicover() -> bool:
+	await _go("Garage", "spawn")
+	pl.god = true
+	var x := pl.global_position.x / Player.PPM
+	var e := _foe(x + 6.0, Weapons.RIFLE, "qacov")
+	e.health = 50.0
+	var crate := Wood.furniture("crate", Vector2((x + 5.0) * Player.PPM, 0.0))
+	Game.level.props.add_child(crate)
+	inp = {"aim": Vector2.RIGHT}
+	var crouched := false
+	var behind := false
+	var t0 := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - t0 < 7000:
+		await get_tree().physics_frame
+		if e.brain.state == EnemyAI.COVER and e._crouch_w > 0.7:
+			crouched = true
+			behind = behind or e.root_pos.x > crate.global_position.x
+	detail = "states %s, crouched in cover=%s (on the far side of the crate=%s), shots %d" % [e.brain.states.keys(), crouched, behind, e.shots]
+	return crouched and behind and e.shots > 0
+
+## Badly hurt: he runs.
+func t_aiflee() -> bool:
+	await _go("Garage", "spawn")
+	pl.god = true
+	var e := _foe(pl.global_position.x / Player.PPM + 2.5, -1, "qaflee")
+	e.health = 20.0
+	inp = {"aim": Vector2.RIGHT}
+	await wait(0.6)
+	var d0 := absf(e.root_pos.x - pl.global_position.x)
+	await wait(2.0)
+	var d1 := absf(e.root_pos.x - pl.global_position.x)
+	detail = "states %s, distance %.0f -> %.0f px" % [e.brain.states.keys(), d0, d1]
+	return e.brain.states.has("FLEE") and d1 > d0 + 60.0
+
+## Unarmed, a pistol on the floor nearby: he picks it up and uses it.
+func t_aipickup() -> bool:
+	await _go("Garage", "spawn")
+	pl.god = true
+	var x := pl.global_position.x / Player.PPM
+	var e := _foe(x + 7.0, -1, "qapick")
+	Game.level.props.add_child(Pickup.make(Weapons.HANDGUN, Vector2((x + 8.6) * Player.PPM, -6), Vector2((x + 8.9) * Player.PPM, -6), Vector2.ZERO))
+	inp = {"aim": Vector2.RIGHT}
+	var t := await _until(func() -> bool: return e.wpn == Weapons.HANDGUN, 6.0)
+	await wait(2.5)
+	detail = "picked up the pistol after %.1f s (states %s), shots %d" % [t, e.brain.states.keys(), e.shots]
+	return t >= 0.0 and e.shots > 0
+
+## Killed: he goes down, then is back at the door he came in by, healed, the room reset.
+func t_aideath() -> bool:
+	await _go("Garage", "spawn")
+	var x := pl.global_position.x / Player.PPM
+	_foe(x + 5.0, Weapons.RIFLE, "Garage#qd1")
+	_foe(x - 2.0, -1, "Garage#qd2")
+	pl.health = 30.0
+	inp = {"aim": Vector2.RIGHT}
+	var t := await _until(func() -> bool: return pl.deaths > 0, 20.0)
+	var down := pl.dead_t >= 0.0
+	await wait(Player.RESPAWN_T + 0.6)
+	detail = "died after %.1f s (down=%s), respawned: hp %.0f at %s in %s, men in the room %d" % [t, down, pl.health, pl.global_position.round(), Game.level.room, Game.enemies.size()]
+	return t >= 0.0 and down and pl.dead_t < 0.0 and pl.health > 90.0

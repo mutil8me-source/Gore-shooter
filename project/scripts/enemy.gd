@@ -40,6 +40,8 @@ func blunt(part: BodyPart, point: Vector2, j: Vector2, m := 10.0, melee := false
 	if p < 3.0:
 		return
 	var e := p * p / (2.0 * maxf(m, 0.5))   # J
+	if brain:
+		brain.hurt()
 	health -= p * (MELEE_DMG if melee else BLUNT_DMG)
 	daze += p * float(DAZE_K.get(part.kind, 0.3)) / DAZE_P
 	if OS.is_debug_build() and (Game.main._status or Game.arg("qa") != ""):
@@ -113,6 +115,7 @@ func knock_out(part: BodyPart, point: Vector2, j: Vector2) -> void:
 		return
 	ko = randf_range(KO_T.x, KO_T.y)
 	_gu_t = -1.0
+	_drop()
 	_ko_mask.resize(S.COUNT)
 	for i in S.COUNT:
 		_ko_mask[i] = 1 if parts[i].driven else 0
@@ -160,6 +163,7 @@ func _get_up() -> void:
 		_linked[i] = 0
 		_gu_from[i] = p.global_transform
 		p.driven = true
+		p.collision_mask = 0
 		p.freeze = true
 		_prev[i] = p.global_transform
 	root_pos = Vector2(parts[S.HIPS].global_position.x, parts[S.HIPS].global_position.y)
@@ -315,6 +319,14 @@ func _ready() -> void:
 	_ray.collision_mask = Game.LAYER_WORLD
 	_block_q.collision_mask = Game.LAYER_WORLD | Game.LAYER_PROP
 	phase = randf()
+	if ai and EnemyAI.enabled:
+		brain = EnemyAI.new(self)
+		var f := Game.arg("foewpn")
+		var r := float(absi(hash(spawn_id)) % 1000) / 1000.0 if spawn_id != "" else randf()
+		var w := int(f) if f != "" else (-1 if r < 0.34 else (Weapons.KNIFE + int(r * 1000.0) % 4 if r < 0.56 else
+			(Weapons.HANDGUN if r < 0.8 else (Weapons.RIFLE if r < 0.9 else (Weapons.SHOTGUN if r < 0.96 else Weapons.BOW)))))
+		if w >= 0:
+			give_weapon(w)
 	_apply_pose(0.0)
 
 ## Off-screen culling: enemies well outside the view stop thinking/animating;
@@ -371,6 +383,9 @@ func heart_beating() -> bool:
 
 func _think(delta: float) -> void:
 	var space := get_world_2d().direct_space_state
+	if brain and ai:
+		_body_step(space, delta)
+		return
 	var target_speed := 0.0
 	var pl := Game.player
 	if pl and ai and _gu_t < 0.0 and _kneel < 0.3:
@@ -454,9 +469,12 @@ func _apply_pose(delta: float) -> void:
 	_pose.plant = vy == 0.0   # feet planted while walking (no skating); kb shoves slide them
 	_pose.ground_dx = (root_pos.x - _last_root_x) * facing if absf(root_pos.x - _last_root_x) < 40.0 else 0.0
 	_last_root_x = root_pos.x
+	_pose.airborne = air
+	_pose.jump_u = clampf((vy + Player.JUMP_V) / (2.0 * Player.JUMP_V), 0.0, 1.0) if air else -1.0
 	_pose.walk_angles(phase, amp)
 	if delta > 0.0:
 		_react_pose(delta)
+	var hip_y := _moves_pose() if brain else NAN
 	var gu := -1.0
 	if _gu_t >= 0.0:   # getting up: from where the limbs lay to a crouch, then up out of the crouch
 		_gu_t += delta
@@ -466,13 +484,19 @@ func _apply_pose(delta: float) -> void:
 		if u >= 1.0:
 			_gu_t = -1.0
 			gu = -1.0
-	_pose._finish(facing, NAN, delta)
+	_pose._finish(facing, hip_y, delta)
+	var fr := Transform2D.IDENTITY   # tucked front flip: the body turns about the hips
+	if flip != 0.0:
+		var piv := root_pos + Vector2(0.0, Player.HIP_Y)
+		fr = Transform2D(flip * facing, piv - piv.rotated(flip * facing))
+	if brain:
+		_weapon_line(fr)
 	for i in S.COUNT:
 		var p := parts[i]
 		if not p.driven:
 			continue
 		p.set_facing(facing)
-		var t := Transform2D(_pose.rot[i], root_pos + _pose.pos[i])
+		var t := fr * Transform2D(_pose.rot[i], root_pos + _pose.pos[i])
 		p.place(t if gu < 0.0 else (_gu_from[i] * Transform2D(0.0, -p.shift * Vector2(p.facing, 1.0))).interpolate_with(t, gu))
 		var bt := p.global_transform
 		if delta > 0.0:
@@ -582,6 +606,8 @@ func on_part_hit(part: BodyPart, point: Vector2, vel: Vector2, pj: Dictionary = 
 	if info["spine"] or organs & (1 << Anatomy.BRAIN):
 		collapse = true
 	_check_sever(part, dir)
+	if alive and brain:
+		brain.hurt()
 	if alive and part.attached:
 		health -= float(info["energy"]) * DMG_PER_J * HEALTH_MULT[part.kind] * float(pj.get("dmg", 1.0))
 		if organs & (1 << Anatomy.HEART) and heart_t <= 0.0:
@@ -630,6 +656,7 @@ func die(hit_part: BodyPart, point: Vector2, j: Vector2) -> void:
 	alive = false
 	ko = 0.0
 	_gu_t = -1.0
+	_drop()
 	for p in _all_parts():
 		if p.driven:
 			_release(p)
@@ -646,6 +673,7 @@ func die(hit_part: BodyPart, point: Vector2, j: Vector2) -> void:
 func _release(p: BodyPart) -> void:
 	p.driven = false
 	p.freeze = false
+	p.collision_mask = Game.LAYER_WORLD | Game.LAYER_PROP
 	p.linear_velocity = _lin[p.idx] + Vector2(kb, 0.0)
 	p.angular_velocity = _ang[p.idx]
 
@@ -886,3 +914,483 @@ func joint_report() -> Vector2:
 
 static func _anchor_b(j: Joint) -> Vector2:
 	return Vector2(0.0, j.b.lo * j.b.axis) if j.hinge else Vector2.ZERO
+
+# ---- Round 8: the player's moves for the AI. EnemyAI (brain) thinks at ~10 Hz and leaves intents
+# here (mv, running, crouching, face, look, fire_on, drop_ok); the body carries them out every frame
+# with the same mocap / procedural layers the player uses: walk, run (RUN clip), jump with a tucked
+# front flip (TUCK), ledge climb (CLIMB clip, hands on the edge, feet up the wall), crouch, punch
+# and kick (CMU 86_01), weapon swings and gunfire with the fists on the grips (Armory.hold), a
+# grab-and-throw, picking up dropped weapons. Knock-outs and hit reactions as before.
+const RUN_SPEED := 3.4 * S.PPM        # (the player runs 4.5 m/s: he can get away)
+const CLIMB_T := 1.1
+const STRIKE_DMG := [0.0, 9.0, 14.0]  # punch, kick (the player has 100)
+const WPN_DMG := [12.0, 10.0, 5.0, 22.0, 16.0, 22.0, 26.0, 20.0]   # per hit, by Weapons index (shotgun: per pellet)
+const AI_FIRE_SLOW := 2.4             # x the weapon's interval between an enemy's shots
+const AI_SPREAD := 0.075              # rad of extra scatter
+const GRAB_T := 1.0
+var brain: EnemyAI
+var mv := 0.0                         # intents (set by the brain)
+var running := false
+var crouching := false
+var face := 0.0
+var look := Vector2.INF
+var fire_on := false
+var drop_ok := false
+var arms: Armory                      # weapon (null: fists)
+var wpn := -1
+var aim := Vector2.LEFT               # world, unit
+var melee := 0                        # 1 punch, 2 kick, 3 weapon swing, 4 grab + throw
+var melee_t := 0.0
+var air := false
+var flip := 0.0                       # front flip angle (rad)
+var climb_t := -1.0
+var stuck := false                    # walking into something too tall to hop
+var holding := false                  # has the player in a grab
+var shots := 0                        # QA
+var hits := 0                         # QA: blows / swings that landed on the player
+var _flip_w := 0.0
+var _vx := 0.0
+var _run_w := 0.0
+var _run_ph := 0.0
+var _crouch_w := 0.0
+var _struck := false
+var _cl_from := Vector2.ZERO
+var _cl_edge := Vector2.ZERO
+var _held := {}
+var _gun: Node2D
+var _gfrom := Vector2.ZERO
+var _gto := Vector2.ZERO
+var _tip_was := Vector2.INF
+var _flash := 0.0
+var _recoil := 0.0
+
+func give_weapon(w: int) -> void:
+	wpn = w
+	arms = Armory.new(null)
+	arms.cur = w
+	arms.cd = 0.3
+	if _gun == null:
+		_gun = Node2D.new()
+		_gun.z_index = 3
+		_gun.z_as_relative = false
+		_gun.draw.connect(func() -> void: PlayerRig.draw_weapon(_gun, wpn, _gfrom, _gto, facing, arms.draw if arms else 0.0, _flash, false))
+		add_child(_gun)
+	_gun.visible = true
+	_gun.queue_redraw()
+
+func take_pickup(p: Pickup) -> void:
+	give_weapon(p.wpn)
+	p.queue_free()
+
+## Lets go of the weapon (killed / knocked out): it falls as a Pickup.
+func _drop() -> void:
+	parts[S.R_HAND].fist = false
+	parts[S.L_HAND].fist = false
+	holding = false
+	if arms == null or _gun == null:
+		return
+	if Game.level and Game.level.props:
+		Game.level.props.add_child(Pickup.make(wpn, _gfrom, _gto, Vector2(kb, -60.0)))
+	arms = null
+	wpn = -1
+	_gun.visible = false
+
+func muzzle_pos() -> Vector2:
+	return _gto if arms else root_pos
+
+func weapon_kind() -> String:
+	return arms.w()["kind"] if arms else ""
+
+## Player feet while held in a grab.
+func hold_point() -> Vector2:
+	return root_pos + Vector2(facing * 0.4 * S.H, -2.0)
+
+func jump(flip_it: bool) -> void:
+	if air or climb_t >= 0.0:
+		return
+	air = true
+	vy = -Player.JUMP_V
+	root_pos.y -= 2.0
+	if flip_it and (arms == null or weapon_kind() == "melee"):
+		_flip_w = TAU / (2.0 * Player.JUMP_V / Game.GRAVITY * 0.9)
+		flip = 0.001
+
+func start_climb(edge: Vector2) -> void:
+	if climb_t >= 0.0 or air:
+		return
+	_set_facing(signf(edge.x - root_pos.x))
+	climb_t = 0.0
+	melee = 0
+	_cl_from = root_pos
+	_cl_edge = edge
+	_vx = 0.0
+	if OS.is_debug_build() and Game.arg("qa") != "":
+		print("[event] enemy climbs at ", edge.round())
+
+## 1 punch, 2 kick, 3 swing the melee weapon, 4 grab and throw.
+func start_melee(k: int) -> void:
+	if melee != 0 or air or climb_t >= 0.0:
+		return
+	melee = k
+	melee_t = 0.0
+	_struck = false
+	if k == 3 and arms:
+		arms.swing_t = 0.0
+		_tip_was = Vector2.INF
+
+func _body_step(space: PhysicsDirectSpaceState2D, delta: float) -> void:
+	_flash = maxf(0.0, _flash - delta * 12.0)
+	_recoil = move_toward(_recoil, 0.0, delta * 6.0)
+	stagger = move_toward(stagger, 0.0, delta)
+	if _gu_t < 0.0:
+		brain.step(delta)
+	var v := 0.0
+	if climb_t >= 0.0:
+		_climb_step(delta)
+	elif _gu_t < 0.0 and _kneel < 0.3:
+		var f := face if face != 0.0 else signf(mv)
+		if f != 0.0 and melee == 0 and not air:
+			_set_facing(f)
+		_crouch_w = move_toward(_crouch_w, 1.0 if crouching and not running and melee == 0 else 0.0, delta * 4.0)
+		if melee != 0:
+			_melee_step(delta)
+		_weapon_step(delta)
+		stuck = false
+		if mv != 0.0 and melee != 2 and melee != 4 and not holding:
+			var dir := signf(mv)
+			v = mv * (RUN_SPEED if running else WALK_SPEED) * (1.0 - 0.6 * _crouch_w)
+			if not air:
+				if _blocked(space, dir):
+					if _low(space, dir):
+						jump(false)
+					elif not _vault(space, dir):
+						v = 0.0
+						stuck = true
+				elif not drop_ok and not _cast(space, Vector2(dir * 30.0, -10), Vector2(dir * 30.0, 70)):
+					v = 0.0   # a drop ahead
+	_vx = lerpf(_vx, v, clampf(delta * (2.0 if air else 6.0), 0.0, 1.0)) * (0.4 if stagger > 0.0 else 1.0)
+	amp = minf(absf(_vx) / WALK_SPEED, 1.0)
+	_run_w = move_toward(_run_w, 1.0 if absf(_vx) > 1.6 * WALK_SPEED and not air else 0.0, delta * 5.0)
+	var dx := _vx * delta + kb * delta
+	kb = move_toward(kb, 0.0, 300.0 * delta)
+	if (kb != 0.0 and _blocked(space, signf(kb))) or (_vx != 0.0 and air and _blocked(space, signf(_vx))):
+		kb = 0.0
+		dx = 0.0
+	if climb_t < 0.0:
+		root_pos.x += dx
+	phase += _vx * facing * delta / Pose.stride(amp)
+	_run_ph += absf(_vx) * delta / (MocapData.RUN_STRIDE * S.H)
+	if climb_t < 0.0:
+		var fall := vy
+		if vy >= 0.0 and _cast(space, Vector2(0, -12 if air else -30), Vector2(0, 40)):
+			root_pos.y = _hit_y
+			vy = 0.0
+			if air:
+				air = false
+				flip = 0.0
+				_pose.land(fall)
+		else:
+			air = true
+			vy += Game.GRAVITY * delta
+			root_pos.y += vy * delta
+			if flip != 0.0:
+				flip = minf(flip + _flip_w * delta, TAU)
+	_breath += delta
+
+## Something at knee height only (a crate, a step, a low table): hop it.
+func _low(space: PhysicsDirectSpaceState2D, dir: float) -> bool:
+	for y in [-45.0, -75.0, -110.0]:
+		_block_q.from = root_pos + Vector2(0, y)
+		_block_q.to = root_pos + Vector2(dir * BLOCK_REACH * 2.0, y)
+		if not space.intersect_ray(_block_q).is_empty():
+			return false
+	return true
+
+## Something waist to head high in the way (a planter, a desk, a counter) with room on top: climb
+## onto it (as a ledge).
+func _vault(space: PhysicsDirectSpaceState2D, dir: float) -> bool:
+	var x := root_pos.x + dir * (BLOCK_REACH + 8.0)
+	_ray.from = Vector2(x, root_pos.y - Level.CLIMB_MAX)
+	_ray.to = Vector2(x, root_pos.y - 4.0)
+	var top := space.intersect_ray(_ray)
+	if top.is_empty() or (top["normal"] as Vector2).y > -0.7:
+		return false
+	var ty: float = top["position"].y
+	_ray.from = Vector2(root_pos.x, ty + 6.0)
+	_ray.to = Vector2(x + dir * 8.0, ty + 6.0)
+	var face := space.intersect_ray(_ray)
+	_ray.from = Vector2(x, ty - 4.0)
+	_ray.to = Vector2(x, ty - 0.95 * S.H)
+	if face.is_empty() or not space.intersect_ray(_ray).is_empty():
+		return false
+	start_climb(Vector2(face["position"].x, ty))
+	return true
+
+func _climb_step(delta: float) -> void:
+	climb_t += delta
+	var u := clampf(climb_t / CLIMB_T, 0.0, 1.0)
+	var to := Vector2(_cl_edge.x + facing * 16.0, _cl_edge.y)
+	root_pos = Vector2(lerpf(_cl_from.x, to.x, smoothstep(0.45, 1.0, u)), lerpf(_cl_from.y, to.y, smoothstep(0.0, 0.62, u)))
+	if u >= 1.0:
+		climb_t = -1.0
+		vy = 0.0
+		air = false
+
+## Rig-space (facing right, from root_pos) point of a world point.
+func _rp(w: Vector2) -> Vector2:
+	return Vector2((w.x - root_pos.x) * facing, w.y - root_pos.y)
+
+func _melee_step(delta: float) -> void:
+	melee_t += delta
+	var pl := Game.player
+	match melee:
+		1, 2:
+			var dur := Player.PUNCH_T if melee == 1 else Player.KICK_T
+			var st: float = (MocapData.PUNCH_STRIKE if melee == 1 else MocapData.KICK_STRIKE) * dur
+			if not _struck and melee_t >= st:
+				_struck = true
+				var tip: Vector2
+				if melee == 1:
+					tip = root_pos + _pose.pos[S.L_HAND]
+				else:
+					var f := S.R_FOOT
+					tip = root_pos + _pose.pos[f] + Vector2(Pose.TOE.x * facing, Pose.TOE.y).rotated(_pose.rot[f])
+				var dir := Vector2(facing, -0.15 if melee == 1 else -0.3).normalized()
+				var h := pl.body_hit(tip - dir * 0.12 * S.H, tip + dir * 0.05 * S.H, 0.05 * S.H)
+				if not h.is_empty():
+					hits += 1
+					pl.take_hit(h, dir, STRIKE_DMG[melee], 2, 90.0 if melee == 1 else 220.0)
+				_event("%s hit=%s" % ["punch" if melee == 1 else "kick", not h.is_empty()])
+			if melee_t >= dur:
+				melee = 0
+		3:
+			if arms == null or arms.swing_t < 0.0:
+				melee = 0
+		4:
+			var reach := melee_t >= 0.35 and melee_t - delta < 0.35
+			if reach and not holding:
+				var d := pl.global_position - root_pos
+				if d.x * facing > 0.0 and absf(d.x) < 0.6 * S.H and absf(d.y) < 30.0 and pl.state <= Player.LAND_STOP and pl.dead_t < 0.0:
+					holding = true
+					pl.held_by = self
+					pl.stun_t = GRAB_T
+					_event("grab hold")
+			if holding and melee_t >= 0.85:
+				holding = false
+				hits += 1
+				pl.thrown(Vector2(facing * 420.0, -330.0), 0.7)
+				pl.take_hit({"seg": S.CHEST, "kind": "chest", "entry": pl.global_position + Vector2(-facing * 0.05 * S.H, -0.7 * S.H)}, Vector2(facing, -0.5).normalized(), 8.0, 2)
+				_event("grab throw")
+			if melee_t >= GRAB_T:
+				holding = false
+				melee = 0
+
+func _event(what: String) -> void:
+	if OS.is_debug_build() and (Game.main._status or Game.arg("qa") != ""):
+		print("[event] enemy ", what, " at=", root_pos.round())
+
+func _weapon_step(delta: float) -> void:
+	var sh := root_pos + _pose.pos[S.R_ARM]
+	var want := (look - sh).normalized() if look.is_finite() else Vector2(facing, 0.05).normalized()
+	if want.x * facing < 0.15:   # (aim stays on the side he faces)
+		want = Vector2(facing * 0.15, signf(want.y) * 0.99).normalized()
+	aim = Vector2.from_angle(lerp_angle(aim.angle(), want.angle(), clampf(delta * 8.0, 0.0, 1.0)))
+	if arms == null:
+		return
+	var x := arms.w()
+	arms.cd -= delta
+	var aimed: bool = absf(angle_difference(aim.angle(), want.angle())) < 0.12 and look.is_finite() and (x["kind"] == "melee" or not _ally_in_line())
+	match x["kind"]:
+		"gun":
+			if arms.reload_t > 0.0:
+				arms.reload_t -= delta
+				if arms.reload_t <= 0.0:
+					arms.ammo[arms.cur] = int(x["mag"])
+				return
+			if fire_on and arms.cd <= 0.0 and aimed and melee == 0:
+				if arms.ammo[arms.cur] <= 0:
+					arms.reload_t = float(x["reload"]) * (1.3 if not x.get("per_round", false) else 4.0)
+					return
+				_shoot(x, 1.0)
+				arms.ammo[arms.cur] -= 1
+				arms.cd = float(x["interval"]) * AI_FIRE_SLOW * (1.0 if x["auto"] else 1.5)
+		"bow":
+			if fire_on and arms.cd <= 0.0:
+				arms.draw = minf(1.0, arms.draw + delta / 0.9)
+				if arms.draw >= 1.0 and aimed:
+					_shoot(x, 1.0)
+					arms.draw = 0.0
+					arms.cd = 1.2
+			else:
+				arms.draw = move_toward(arms.draw, 0.0, delta * 2.0)
+		"melee":
+			if arms.swing_t >= 0.0:
+				arms.swing_t += delta
+				var u := arms.swing_t / float(x["t"])
+				if u >= 0.3 and u <= 0.72 and not _struck:
+					var h := Game.player.body_hit(_gfrom, _gto, 3.0)
+					if h.is_empty() and _tip_was.is_finite():
+						h = Game.player.body_hit(_tip_was, _gto, 3.0)
+					if not h.is_empty():
+						_struck = true
+						hits += 1
+						Game.player.take_hit(h, (_gto - _tip_was).normalized() if _tip_was.is_finite() else Vector2(facing, 0.3), WPN_DMG[wpn],
+							2 if x["blade"] == "blunt" else 1, 140.0)
+						_event("%s hit" % x["name"])
+				_tip_was = _gto
+				if u >= 1.0:
+					arms.swing_t = -1.0
+					melee = 0
+
+## Another living man in the line of fire (he holds fire rather than shoot his mate).
+func _ally_in_line() -> bool:
+	var end := _gto + aim * _gto.distance_to(look)
+	for o in Game.enemies:
+		if o != self and o.alive and o.ko <= 0.0 and absf(o.root_pos.x - root_pos.x) < absf(look.x - root_pos.x) + 20.0:
+			var q := Geometry2D.get_closest_points_between_segments(_gto, end, o.root_pos, o.root_pos - Vector2(0.0, S.H))
+			if q[0].distance_to(q[1]) < 0.4 * S.H:
+				return true
+	return false
+
+## Fires along the barrel (or looses an arrow): the rounds can hit the player, the shooter's own
+## body is excluded; other men are not (they can hit each other).
+func _shoot(x: Dictionary, k: float) -> void:
+	var dir := (_gto - _gfrom).normalized()
+	var sh := root_pos + _pose.pos[S.R_ARM]
+	_ray.from = sh
+	_ray.to = _gto
+	var wall := get_world_2d().direct_space_state.intersect_ray(_ray)
+	var from := _gto if wall.is_empty() else (wall["position"] as Vector2) - dir * 2.0
+	var ex: Array[RID] = []
+	for p in _all_parts():
+		ex.append(p.get_rid())
+	var pj := Weapons.proj(x) if wpn != Weapons.RIFLE else {}
+	for i in int(x["n"]):
+		var b := Bullet.new()
+		b.pj = pj
+		b.hostile = true
+		b.dmg = WPN_DMG[wpn]
+		b.velocity = dir.rotated(randf_range(-1.0, 1.0) * (float(x["spread"]) + AI_SPREAD)) * float(x["v"]) * k * S.PPM
+		b.position = from
+		b.exclude = ex.duplicate()
+		Game.fx_root.add_child(b)
+	shots += 1
+	if x["kind"] == "gun":
+		_flash = 1.0
+		_recoil = 1.2
+		arms.rise = 0.0
+	EnemyAI.noise(from)
+	_event("fires %s" % x["name"])
+
+## Pose layers for the moves (after the gait + reactions, before FK). Returns the hip height
+## override for _finish (NAN: feet on the floor).
+func _moves_pose() -> float:
+	var p := _pose
+	var hip_y := -S.HIP_HEIGHT * S.H if air else NAN
+	p.lift_w = 0.0
+	p.ik = false
+	p.hand_abs = false
+	p.ik_l = true
+	p.kick_leg = false
+	p.hand_rot[0] = NAN
+	p.hand_rot[1] = NAN
+	p.foot_w[0] = 0.0
+	p.foot_w[1] = 0.0
+	var fist_r := false
+	var fist_l := false
+	if _run_w > 0.0 and not air:
+		p.lift = p.clip(MocapData.RUN, _run_ph, true, _run_w)
+		p.lift_w = _run_w
+	p.crouch = maxf(p.crouch, _crouch_w * (1.0 - _run_w))
+	var aim_r := Vector2(aim.x * facing, aim.y)
+	if climb_t >= 0.0:   # (as the player's CLIMB)
+		var u := clampf(climb_t / CLIMB_T, 0.0, 1.0)
+		p.clip_rel(MocapData.CLIMB, u, false, 1.0, 0.0, true)
+		p.lift = Player.HIP_Y
+		p.lift_w = 1.0
+		p.crouch = 0.0
+		hip_y = NAN
+		if u < 0.7:
+			p.ik = true
+			p.hand_abs = true
+			p.hand_r = _rp(_cl_edge + Vector2(-facing * 3.0, -2.0))
+			p.hand_l = _rp(_cl_edge + Vector2(-facing * 6.0, -2.0))
+			fist_r = true
+			fist_l = true
+		var wall := _cl_edge.x - facing * 5.0
+		var scr := 1.0 - smoothstep(0.4, 0.58, u)
+		for k in 2:
+			var ph := u / 0.55 * 2.0 + 0.5 * k
+			var dy := lerpf(0.78, 0.32, clampf(u / 0.55, 0.0, 1.0)) * S.H - 0.1 * S.H * absf(sin(PI * ph))
+			p.foot_to[k] = _rp(Vector2(wall, _cl_edge.y + dy))
+			p.foot_w[k] = scr
+	elif flip != 0.0:   # tucked, opening out over the last fifth
+		var fu := flip / TAU
+		p.clip_rel(MocapData.TUCK, 0.45 if fu < 0.8 else lerpf(0.45, 0.75, (fu - 0.8) / 0.2), false, 1.0)
+		for k in 2:
+			var a := S.R_ARM + 3 * k
+			p.rot[a] = p.rot[S.CHEST] - 1.9
+			p.rot[a + 1] = p.rot[S.R_SHIN + 3 * k] - 0.6
+			p.rot[a + 2] = p.rot[a + 1]
+		hip_y = Player.HIP_Y
+	else:
+		var stock := Vector2(0.0, -0.012 * S.H) - aim_r * _recoil * 0.03 * S.H
+		if arms:   # fists on the grips (Armory.hold, as the player)
+			_held = arms.hold(stock, aim_r, Vector2.ZERO)
+			var hw: Array = _held["w"]
+			p.ik = true
+			p.hand_r = hw[0]
+			p.hand_l = hw[1] if hw[1] != null else stock + Vector2(0.07 * S.H, 0.11 * S.H)
+			p.hand_rot[0] = _held["r"][0]
+			p.hand_rot[1] = _held["r"][1]
+			fist_r = true
+			fist_l = hw[1] != null
+		elif brain.engaged():   # boxer's guard
+			p.ik = true
+			p.hand_r = Vector2(0.13 * S.H, 0.03 * S.H)
+			p.hand_l = Vector2(0.17 * S.H, -0.02 * S.H)
+			fist_r = true
+			fist_l = true
+		p.aim = aim_r
+		match melee:
+			1, 2:
+				var dur := Player.PUNCH_T if melee == 1 else Player.KICK_T
+				var u := melee_t / dur
+				var w := smoothstep(0.0, Player.MELEE_BLEND, u) * (1.0 - smoothstep(1.0 - Player.MELEE_BLEND, 1.0, u))
+				if melee == 1:
+					p.melee(MocapData.PUNCH, u, w, 0, true)
+					p.ik_l = w < 0.05
+					fist_l = true
+				else:
+					p.melee(MocapData.KICK, u, w, 1 if absf(_vx) < 0.3 * WALK_SPEED else 2, false)
+					p.kick_leg = true
+					if p.lift_w > 0.0:
+						p.lift_w *= 1.0 - w
+			4:   # both hands out to the chest, then the heave
+				var u := melee_t / GRAB_T
+				var w := smoothstep(0.0, 0.3, u) * (1.0 - smoothstep(0.85, 1.0, u))
+				p.ik = true
+				p.ik_l = true
+				p.hand_r = p.hand_r.lerp(Vector2(0.3 * S.H, 0.12 * S.H - 0.12 * S.H * smoothstep(0.6, 0.85, u)), w)
+				p.hand_l = p.hand_l.lerp(Vector2(0.32 * S.H, 0.08 * S.H - 0.12 * S.H * smoothstep(0.6, 0.85, u)), w)
+				p.hand_rot[0] = NAN
+				p.hand_rot[1] = NAN
+				fist_r = false
+				fist_l = false
+				p.crouch = maxf(p.crouch, 0.3 * w)
+	parts[S.R_HAND].fist = fist_r
+	parts[S.L_HAND].fist = fist_l
+	return hip_y
+
+## Weapon line in the world after FK: the near grip sits in the near fist (as the player's).
+func _weapon_line(fr: Transform2D) -> void:
+	if arms == null or _held.is_empty() or _gun == null:
+		return
+	var fl := Vector2(facing, 1.0)
+	var sh := root_pos + _pose.pos[S.R_ARM]
+	var want := sh + (_held["g"][0] as Vector2) * fl
+	var fist := root_pos + _pose.pos[S.R_HAND] + Vector2(0.0, BodyDraw.FIST_C).rotated(_pose.rot[S.R_HAND])
+	var sft := fist - want if _pose.ik else Vector2.ZERO
+	_gfrom = fr * (sh + (_held["from"] as Vector2) * fl + sft)
+	_gto = fr * (sh + (_held["to"] as Vector2) * fl + sft)
+	_gun.queue_redraw()
