@@ -18,10 +18,13 @@ for n in ['landing', 'walk', 'punch']:
     if not fs: continue
     ims = [Image.open(f) for f in fs]
     w, h = ims[0].size
-    # crop the middle of the frame (the player), 4 x 2 grid
-    cw, ch = w * 2 // 5, h * 3 // 4
-    crops = [im.crop(((w - cw) // 2, h - ch, (w + cw) // 2, h)).resize((cw // 2, ch // 2)) for im in ims]
-    m = Image.new('RGB', (cw // 2 * 4, ch // 2 * 2))
-    for i, c in enumerate(crops[:8]): m.paste(c, ((i % 4) * (cw // 2), (i // 4) * (ch // 2)))
+    # crop around the player (left side in the landing room, mid-left elsewhere), 4 x 2 grid
+    x0, x1 = {'landing': (0.0, 0.42)}.get(n, (0.12, 0.62))
+    crops = [im.crop((int(w * x0), int(h * 0.12), int(w * x1), h)) for im in ims]
+    cw, ch = crops[0].size
+    cw, ch = int(cw * 0.6), int(ch * 0.6)
+    crops = [c.resize((cw, ch)) for c in crops]
+    m = Image.new("RGB", (cw * 4, ch * 2))
+    for i, c in enumerate(crops[:8]): m.paste(c, ((i % 4) * cw, (i // 4) * ch))
     m.save(f'{O}/{n}-montage.jpg', quality=82)
 PY
