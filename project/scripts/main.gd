@@ -42,7 +42,7 @@ func _ready() -> void:
 		get_tree().quit()
 		return
 	Game.enemies.clear()
-	EnemyAI.enabled = (Game.arg("qa") == "" or Game.arg("qa").begins_with("ai")) and not Game.flag("legacyai")   # (other QA scenarios: the old walk-up men)
+	EnemyAI.enabled = (Game.arg("qa") == "" or Game.arg("qa").begins_with("ai")) and not Game.flag("legacyai") and not Game.flag("controls")   # (other QA scenarios and the touch-control checks: the old walk-up men)
 	Pose.stride(1.0)   # (builds the gait stride table once, at load)
 	Game.level = level
 	add_child(level)
